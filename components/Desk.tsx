@@ -1,62 +1,90 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Menu } from "lucide-react";
+import { ClaimCard, IntakeStepper } from "./desk/ClaimPanel";
+import { Composer } from "./desk/Composer";
+import {
+  SAMPLES,
+  intakeSteps,
+  sessionTitle,
+  toolsFromClaim,
+  type ChatTurn,
+  type Profile,
+  type PublicClaim,
+  type StoredSession,
+  type ToastItem,
+} from "./desk/model";
+import { readSessions, upsertSession } from "./desk/sessions";
+import { Sidebar } from "./desk/Sidebar";
+import { SignIn } from "./desk/SignIn";
+import { DeskSkeleton } from "./desk/Skeleton";
+import { Toasts } from "./desk/Toasts";
+import { Transcript } from "./desk/Transcript";
+import { VoiceDialog } from "./desk/VoiceDialog";
 
-type Profile = {
-  policyNumber: string;
-  namedInsured: string;
-  premisesAddress: string;
-  periodStart: string;
-  periodEnd: string;
-};
+type Attachment = { name: string; mime: string; size: number };
 
-type PublicClaim = {
-  id: string;
-  policyNumber: string;
-  lossDate: string;
-  address: string;
-  peril: string;
-  coverageResult: string;
-  route: string;
-  deductibleEstimate: number | null;
-  deductibleNote: string;
-  flags: string[];
-  documentsRequested: string[];
-  citedClauses: Array<{ id: string; text: string }>;
-};
-
-type ChatTurn = { role: "user" | "assistant"; content: string };
-
-const SAMPLES = [
-  { policyNumber: "HO-100241", lastName: "Chen", who: "Maria Chen", where: "Austin, TX" },
-  { policyNumber: "HO-100242", lastName: "Okonkwo", who: "James Okonkwo", where: "Galveston, TX" },
-  { policyNumber: "HO-100243", lastName: "Shah", who: "Priya Shah", where: "Denver, CO" },
-];
-
-const STARTERS = [
-  "On 2026-12-01 a supply pipe burst suddenly at my home. Water ruined the kitchen cabinet and the oak floor. No one was injured.",
-  "Hail on 2026-11-28 punched holes in the roof shingles at my home. The attic has stains. Nobody was hurt.",
-  "A slow leak has been seeping for months under the sink at my home. I noticed mold and soft flooring. It started around August 15, 2026. No injuries.",
-];
-
-function money(amount: number | null): string {
-  if (amount === null) return "No estimate";
-  return amount.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+async function readJson(response: Response): Promise<Record<string, unknown>> {
+  try {
+    const body: unknown = await response.json();
+    return body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
 }
 
 export function Desk() {
   const [phase, setPhase] = useState<"loading" | "out" | "in">("loading");
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [policyNumber, setPolicyNumber] = useState(SAMPLES[0].policyNumber);
-  const [lastName, setLastName] = useState(SAMPLES[0].lastName);
+  const [policyNumber, setPolicyNumber] = useState<string>(SAMPLES[0].policyNumber);
+  const [lastName, setLastName] = useState<string>(SAMPLES[0].lastName);
   const [sessionId, setSessionId] = useState("");
+  const [sessions, setSessions] = useState<StoredSession[]>([]);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [draft, setDraft] = useState("");
-  const [attachment, setAttachment] = useState<{ name: string; mime: string; size: number } | null>(null);
+  const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [fileKey, setFileKey] = useState(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [claim, setClaim] = useState<PublicClaim | null>(null);
+  const [freshIndex, setFreshIndex] = useState<number | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const requestGen = useRef(0);
+  const timers = useRef<number[]>([]);
+
+  function pushToast(toast: Omit<ToastItem, "id">) {
+    const id = Date.now() + Math.random();
+    setToasts((list) => [...list.slice(-3), { ...toast, id }]);
+    const timer = window.setTimeout(() => {
+      setToasts((list) => list.filter((item) => item.id !== id));
+    }, 4200);
+    timers.current.push(timer);
+  }
+
+  function dismissToast(id: number) {
+    setToasts((list) => list.filter((item) => item.id !== id));
+  }
+
+  useEffect(() => {
+    const active = timers.current;
+    return () => {
+      active.forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setSidebarOpen(false);
+        setVoiceOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,13 +93,26 @@ export function Desk() {
     window.sessionStorage.setItem("fnol_session_id", id);
     setSessionId(id);
     void (async () => {
-      const response = await fetch("/api/auth/demo");
-      if (cancelled) return;
-      if (response.ok) {
-        setProfile((await response.json()) as Profile);
+      try {
+        const response = await fetch("/api/auth/demo");
+        if (cancelled) return;
+        if (!response.ok) {
+          setPhase("out");
+          return;
+        }
+        const nextProfile = (await response.json()) as Profile;
+        const stored = readSessions().filter((item) => item.policyNumber === nextProfile.policyNumber);
+        const current = stored.find((item) => item.id === id);
+        setProfile(nextProfile);
+        setSessions(stored);
+        setTurns(current?.turns ?? []);
+        setClaim(current?.claim ?? null);
         setPhase("in");
-      } else {
-        setPhase("out");
+      } catch {
+        if (!cancelled) {
+          setError("The desk could not be reached.");
+          setPhase("out");
+        }
       }
     })();
     return () => {
@@ -79,8 +120,31 @@ export function Desk() {
     };
   }, []);
 
-  async function signIn(event: FormEvent) {
-    event.preventDefault();
+  useEffect(() => {
+    if (phase !== "in" || !profile || !sessionId) return;
+    const next = upsertSession({
+      id: sessionId,
+      policyNumber: profile.policyNumber,
+      title: sessionTitle(turns),
+      updatedAt: Date.now(),
+      turns,
+      claim,
+    });
+    setSessions(next.filter((item) => item.policyNumber === profile.policyNumber));
+  }, [phase, profile, sessionId, turns, claim]);
+
+  useEffect(() => {
+    if (phase === "in" && profile) document.title = `${profile.policyNumber} — Northline`;
+    else document.title = "Northline — claims desk";
+  }, [phase, profile]);
+
+  function invalidateRequest() {
+    requestGen.current += 1;
+    setPending(false);
+  }
+
+  async function signIn(event?: FormEvent) {
+    event?.preventDefault();
     setError("");
     setPending(true);
     try {
@@ -89,255 +153,252 @@ export function Desk() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ policyNumber, lastName }),
       });
-      const body = (await response.json()) as Profile & { error?: string };
+      const body = await readJson(response);
       if (!response.ok) {
-        setError(body.error || "Sign-in failed.");
+        const message = typeof body.error === "string" ? body.error : "Sign-in failed.";
+        setError(message);
+        pushToast({ tone: "err", title: "Sign-in failed", detail: message });
         return;
       }
-      setProfile(body);
-      setTurns([]);
-      setClaim(null);
+      const nextProfile = body as unknown as Profile;
       const id = crypto.randomUUID();
       window.sessionStorage.setItem("fnol_session_id", id);
+      setProfile(nextProfile);
+      setTurns([]);
+      setClaim(null);
+      setDraft("");
+      setAttachment(null);
+      setFreshIndex(null);
       setSessionId(id);
       setPhase("in");
+      pushToast({ tone: "ok", title: "Signed in", detail: nextProfile.namedInsured });
+    } catch {
+      const message = "The desk could not be reached.";
+      setError(message);
+      pushToast({ tone: "err", title: "Sign-in failed", detail: message });
     } finally {
       setPending(false);
     }
   }
 
   async function signOut() {
+    invalidateRequest();
     await fetch("/api/auth/logout", { method: "POST" });
     setProfile(null);
     setTurns([]);
     setClaim(null);
+    setDraft("");
+    setAttachment(null);
+    setFreshIndex(null);
+    setError("");
+    setSidebarOpen(false);
     setPhase("out");
+    pushToast({ tone: "ok", title: "Signed out" });
+  }
+
+  function newClaim() {
+    if (pending) return;
+    const id = crypto.randomUUID();
+    window.sessionStorage.setItem("fnol_session_id", id);
+    setSessionId(id);
+    setTurns([]);
+    setClaim(null);
+    setDraft("");
+    setAttachment(null);
+    setError("");
+    setFreshIndex(null);
+    setSidebarOpen(false);
+  }
+
+  function openSession(id: string) {
+    if (pending) return;
+    const found = sessions.find((item) => item.id === id);
+    if (!found) return;
+    window.sessionStorage.setItem("fnol_session_id", found.id);
+    setSessionId(found.id);
+    setTurns(found.turns);
+    setClaim(found.claim);
+    setDraft("");
+    setError("");
+    setFreshIndex(null);
+    setSidebarOpen(false);
   }
 
   async function send(text: string) {
     const content = text.trim();
-    if (!content || pending || !sessionId) return;
+    if (!content || pending || !sessionId || !profile) return;
+    if (turns.length >= 40) {
+      const message = "This notice is full. Start a new claim to continue.";
+      setError(message);
+      pushToast({ tone: "err", title: "Notice is full", detail: message });
+      return;
+    }
     setError("");
-    const history = [...turns, { role: "user" as const, content }];
+    const history: ChatTurn[] = [
+      ...turns,
+      { role: "user", content, attachmentName: attachment?.name },
+    ];
     setTurns(history);
     setDraft("");
     setPending(true);
+    const gen = ++requestGen.current;
+    const sentAttachment = attachment;
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           session_id: sessionId,
-          messages: history,
-          attachments: attachment ? [attachment] : undefined,
+          messages: history.map(({ role, content: message }) => ({ role, content: message })),
+          attachments: sentAttachment ? [sentAttachment] : undefined,
         }),
       });
-      const body = (await response.json()) as { reply?: string; claim?: PublicClaim | null; error?: string };
-      if (!response.ok || !body.reply) {
-        setError(body.error || "The desk could not take that message.");
+      const body = await readJson(response);
+      if (gen !== requestGen.current) return;
+      const reply = typeof body.reply === "string" ? body.reply : "";
+      if (!response.ok || !reply) {
+        const message = typeof body.error === "string" ? body.error : "The desk could not take that message.";
+        setError(message);
+        pushToast({ tone: "err", title: "Message not sent", detail: message });
         return;
       }
-      setTurns([...history, { role: "assistant", content: body.reply }]);
-      if (body.claim) setClaim(body.claim);
+      const nextClaim = body.claim && typeof body.claim === "object" ? (body.claim as PublicClaim) : null;
+      const assistant: ChatTurn = {
+        role: "assistant",
+        content: reply,
+        tools: nextClaim ? toolsFromClaim(nextClaim, profile.namedInsured) : undefined,
+        claim: nextClaim ?? undefined,
+      };
+      setTurns([...history, assistant]);
+      setFreshIndex(history.length);
+      if (nextClaim) {
+        setClaim(nextClaim);
+        pushToast({ tone: "ok", title: "Notice filed", detail: nextClaim.id });
+      }
       setAttachment(null);
       setFileKey((key) => key + 1);
+    } catch {
+      if (gen !== requestGen.current) return;
+      const message = "The desk could not be reached.";
+      setError(message);
+      pushToast({ tone: "err", title: "Message not sent", detail: message });
     } finally {
-      setPending(false);
+      if (gen === requestGen.current) setPending(false);
     }
   }
 
+  const shell = (
+    <>
+      <Toasts toasts={toasts} onDismiss={dismissToast} />
+      <VoiceDialog open={voiceOpen} onClose={() => setVoiceOpen(false)} />
+    </>
+  );
+
   if (phase === "loading") {
     return (
-      <main className="shell">
-        <p>Opening the desk…</p>
-      </main>
+      <>
+        {shell}
+        <DeskSkeleton />
+      </>
     );
   }
 
   if (phase === "out" || !profile) {
     return (
-      <main className="shell">
-        <div className="lede">
-          <h1>Report a loss.</h1>
-          <p>
-            First notice of loss for a Northline homeowners policy. Sign in with a sample policy number and last name.
-            The agent can read only that policy.
-          </p>
-        </div>
-        <div className="layout">
-          <form className="panel fields" onSubmit={signIn}>
-            <h2>Policyholder</h2>
-            <div className="samples">
-              {SAMPLES.map((sample) => (
-                <button
-                  key={sample.policyNumber}
-                  type="button"
-                  className="sample"
-                  aria-pressed={policyNumber === sample.policyNumber}
-                  onClick={() => {
-                    setPolicyNumber(sample.policyNumber);
-                    setLastName(sample.lastName);
-                  }}
-                >
-                  <strong>
-                    {sample.who} · {sample.policyNumber}
-                  </strong>
-                  <small>
-                    {sample.where} · last name {sample.lastName}
-                  </small>
-                </button>
-              ))}
-            </div>
-            <label>
-              Policy number
-              <input value={policyNumber} onChange={(event) => setPolicyNumber(event.target.value)} required />
-            </label>
-            <label>
-              Last name
-              <input value={lastName} onChange={(event) => setLastName(event.target.value)} required />
-            </label>
-            {error ? <p className="alert">{error}</p> : null}
-            <button type="submit" disabled={pending}>
-              {pending ? "Checking…" : "Open a notice"}
-            </button>
-            <p className="note">Synthetic policies. This is not a real insurer and it will not promise payment.</p>
-          </form>
-          <aside className="panel">
-            <h2>What the desk collects</h2>
-            <p>Date of loss, address, what happened, what was damaged, and whether anyone was injured.</p>
-            <p className="note">
-              Coverage is read from the numbered clauses on the signed-in policy. Injuries, unclear wording, and odd
-              facts go to a person.
-            </p>
-          </aside>
-        </div>
-      </main>
+      <>
+        {shell}
+        <SignIn
+          policyNumber={policyNumber}
+          lastName={lastName}
+          pending={pending}
+          error={error}
+          onPolicyNumber={setPolicyNumber}
+          onLastName={setLastName}
+          onSubmit={() => void signIn()}
+        />
+      </>
     );
   }
 
+  const steps = intakeSteps(turns.some((turn) => turn.role === "user"), pending, Boolean(claim));
+  const title = sessionTitle(turns);
+
   return (
-    <main className="shell">
-      <div className="row">
-        <div className="lede">
-          <h1>What happened?</h1>
-          <p>
-            {profile.namedInsured} · {profile.policyNumber}
-            <span className="meta">
-              {profile.premisesAddress}. In force {profile.periodStart} through {profile.periodEnd}.
-            </span>
-          </p>
-        </div>
-        <button type="button" className="text-button" onClick={() => void signOut()}>
-          Sign out
-        </button>
-      </div>
-      <div className="layout">
-        <section className="panel">
-          <div className="transcript" aria-live="polite">
-            {turns.length === 0 ? (
-              <p className="note">Tell the desk about the loss in your own words, or start from one of these.</p>
-            ) : null}
-            {turns.map((turn, index) => (
-              <article key={`${turn.role}-${index}`} className={`bubble ${turn.role}`}>
-                {turn.content}
-              </article>
-            ))}
-          </div>
-          <div className="starters">
-            {STARTERS.map((starter) => (
-              <button key={starter} type="button" className="starter" disabled={pending} onClick={() => void send(starter)}>
-                {starter.slice(0, 72)}…
-              </button>
-            ))}
-          </div>
-          <form
-            className="composer"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void send(draft);
-            }}
-          >
-            <label>
-              Message
-              <textarea
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                placeholder="Date, address, what happened, damage, injuries"
-                required={!attachment}
-              />
-            </label>
-            <label>
-              Photo or document, optional
-              <input
-                key={fileKey}
-                type="file"
-                accept="image/*,.pdf,.txt,.doc,.docx"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  setAttachment(file ? { name: file.name, mime: file.type || "application/octet-stream", size: file.size } : null);
-                }}
-              />
-            </label>
-            {attachment ? (
-              <div className="file-row">
-                <span>
-                  {attachment.name} · name only, the file is not uploaded
-                </span>
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => {
-                    setAttachment(null);
-                    setFileKey((key) => key + 1);
-                  }}
-                >
-                  Remove
-                </button>
-              </div>
-            ) : (
-              <p className="note">A file whose name looks like a police report is noted on a theft file. v1 does not read the image.</p>
-            )}
-            {error ? <p className="alert">{error}</p> : null}
-            <button type="submit" disabled={pending}>
-              {pending ? "Reading the policy…" : "Send"}
+    <div className="flex h-dvh overflow-hidden">
+      {shell}
+      <Sidebar
+        open={sidebarOpen}
+        profile={profile}
+        sessions={sessions}
+        activeId={sessionId}
+        pending={pending}
+        onClose={() => setSidebarOpen(false)}
+        onNew={newClaim}
+        onOpen={openSession}
+        onSignOut={() => void signOut()}
+      />
+      <section className="flex min-w-0 flex-1 flex-col">
+        <header className="shrink-0 border-b border-white/10">
+          <div className="flex h-14 items-center gap-3 px-3 sm:px-4">
+            <button
+              type="button"
+              className="grid size-9 place-items-center rounded-full text-muted hover:bg-white/5 hover:text-ink lg:hidden"
+              aria-label="Open menu"
+              onClick={() => setSidebarOpen(true)}
+            >
+              <Menu className="size-4" />
             </button>
-          </form>
-        </section>
-        <aside className="claim-card">
-          <h2>{claim ? claim.id : "No file yet"}</h2>
-          {claim ? (
-            <>
-              <p>
-                <span className={`badge ${claim.coverageResult}`}>{claim.coverageResult}</span>{" "}
-                <span className={`badge ${claim.route}`}>{claim.route.replace(/_/g, " ")}</span>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-sm font-medium text-ink">{title}</h1>
+              <p className="truncate text-[12px] text-muted">
+                {profile.namedInsured} · {profile.policyNumber}
               </p>
-              <dl>
-                <dt>Loss date</dt>
-                <dd>{claim.lossDate}</dd>
-                <dt>Address</dt>
-                <dd>{claim.address}</dd>
-                <dt>Deductible</dt>
-                <dd>
-                  {money(claim.deductibleEstimate)}
-                  <span className="meta">{claim.deductibleNote}</span>
-                </dd>
-                <dt>Flags</dt>
-                <dd>{claim.flags.length ? claim.flags.join(", ") : "None"}</dd>
-                <dt>Documents</dt>
-                <dd>{claim.documentsRequested.length ? claim.documentsRequested.join(", ") : "None requested"}</dd>
-              </dl>
-              {claim.citedClauses.slice(0, 2).map((clause) => (
-                <p key={clause.id} className="clause">
-                  <strong>{clause.id}. </strong>
-                  {clause.text}
-                </p>
-              ))}
-            </>
-          ) : (
-            <p className="note">When the facts are complete, the claim card shows the clause, the route, and a deductible estimate. None of that is a payment.</p>
-          )}
-        </aside>
-      </div>
-    </main>
+            </div>
+            <p className="hidden items-center gap-2 text-[12px] text-muted sm:flex">
+              <span className={`size-1.5 rounded-full ${pending ? "bg-accent" : "bg-emerald-300"}`} />
+              {pending ? "Reading" : "Ready"}
+            </p>
+          </div>
+          <div className="px-4 pb-3 xl:hidden">
+            <IntakeStepper steps={steps} direction="row" />
+          </div>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <Transcript
+            profile={profile}
+            turns={turns}
+            pending={pending}
+            freshIndex={freshIndex}
+            onStarter={(text) => void send(text)}
+          />
+        </div>
+        <Composer
+          draft={draft}
+          pending={pending}
+          error={error}
+          attachment={attachment}
+          fileKey={fileKey}
+          onDraft={setDraft}
+          onSubmit={(text) => void send(text)}
+          onAttach={setAttachment}
+          onClearAttachment={() => {
+            setAttachment(null);
+            setFileKey((key) => key + 1);
+          }}
+          onVoice={() => setVoiceOpen(true)}
+        />
+      </section>
+      <aside className="hidden w-[332px] shrink-0 flex-col border-l border-white/10 bg-sidebar xl:flex">
+        <div className="border-b border-white/10 px-5 py-4">
+          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">Intake</p>
+          <div className="mt-3">
+            <IntakeStepper steps={steps} direction="column" />
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          <ClaimCard claim={claim} />
+        </div>
+      </aside>
+    </div>
   );
 }

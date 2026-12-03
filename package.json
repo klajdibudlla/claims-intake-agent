@@ -11,16 +11,23 @@
     "eval": "tsx evals/run-evals.ts"
   },
   "dependencies": {
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.87.0",
     "next": "^15.5.6",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "eslint": "^8.57.1",
     "eslint-config-next": "^15.5.6",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3"
   }
