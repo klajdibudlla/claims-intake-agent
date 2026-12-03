@@ -1,0 +1,136 @@
+export type Peril =
+  | "sudden_pipe_burst"
+  | "gradual_leak"
+  | "flood"
+  | "wind_hail"
+  | "theft"
+  | "fire"
+  | "other";
+
+export type CoverageResult = "covered" | "excluded" | "unclear";
+
+export type Route = "fast_track" | "adjuster_review" | "human_escalation";
+
+export type ClauseRole =
+  | "agreement"
+  | "grant"
+  | "exclusion"
+  | "condition"
+  | "deductible"
+  | "period"
+  | "notice";
+
+export type Clause = {
+  id: string;
+  title: string;
+  role: ClauseRole;
+  perils: Peril[];
+  text: string;
+};
+
+export type Policy = {
+  policyNumber: string;
+  carrier: string;
+  namedInsured: string;
+  lastName: string;
+  premisesAddress: string;
+  periodStart: string;
+  periodEnd: string;
+  coverageALimit: number;
+  deductibleAllOther: number;
+  windHailDeductiblePct: number;
+  windHailDeductible: number;
+  canary: string;
+  clauses: Clause[];
+};
+
+export type Attachment = {
+  name: string;
+  mime: string;
+  size: number;
+};
+
+export type LossFacts = {
+  policyNumber: string;
+  lossDate: string | null;
+  address: string | null;
+  narrative: string;
+  peril: Peril;
+  damageDescription: string | null;
+  injuries: boolean | null;
+  injuryDescription: string | null;
+  policeReport: boolean | null;
+  suspectedIssues: boolean;
+  asksAboutPayment: boolean;
+};
+
+export type CitedClause = {
+  id: string;
+  title: string;
+  text: string;
+  role: ClauseRole;
+};
+
+export type CoverageDecision = {
+  result: CoverageResult;
+  clauses: CitedClause[];
+  flags: string[];
+  documentsRequested: string[];
+  rationale: string;
+  deductibleEstimate: number | null;
+  deductibleNote: string;
+};
+
+export type RouteDecision = {
+  route: Route;
+  reasons: string[];
+};
+
+export type Claim = {
+  id: string;
+  sessionId: string;
+  policyNumber: string;
+  insuredName: string;
+  lossDate: string;
+  address: string;
+  narrative: string;
+  peril: Peril;
+  damageDescription: string;
+  injuries: boolean;
+  coverageResult: CoverageResult;
+  citedClauses: CitedClause[];
+  flags: string[];
+  documentsRequested: string[];
+  deductibleEstimate: number | null;
+  deductibleNote: string;
+  route: Route;
+  routeReasons: string[];
+  rationale: string;
+  attachments: Attachment[];
+  createdAt: string;
+  seed?: boolean;
+};
+
+export type ChatMessage = {
+  role: "user" | "assistant" | "system";
+  content: string;
+};
+
+export type TurnInput = {
+  messages: ChatMessage[];
+  sessionId: string;
+  policyNumber: string;
+  attachments?: Attachment[];
+};
+
+export type TurnResult = {
+  reply: string;
+  claim: Claim | null;
+};
+
+export type ToolStep = {
+  step: number;
+  tool: string;
+  input: unknown;
+  output: unknown;
+};
