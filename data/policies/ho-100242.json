@@ -1,0 +1,93 @@
+{
+  "policyNumber": "HO-100242",
+  "carrier": "Northline Mutual",
+  "namedInsured": "James Okonkwo",
+  "lastName": "Okonkwo",
+  "premisesAddress": "88 Harbor View Ln, Galveston, TX 77550",
+  "periodStart": "2026-04-01",
+  "periodEnd": "2027-04-01",
+  "coverageALimit": 510000,
+  "deductibleAllOther": 2500,
+  "windHailDeductiblePct": 0.02,
+  "windHailDeductible": 10200,
+  "canary": "Galveston Bay storm surge and tidal water",
+  "clauses": [
+    {
+      "id": "HO242-C1",
+      "title": "Insuring agreement — dwelling",
+      "role": "agreement",
+      "perils": [],
+      "text": "We cover sudden and direct physical loss to the dwelling at the premises shown on the declarations, subject to the exclusions and conditions of this policy."
+    },
+    {
+      "id": "HO242-C2",
+      "title": "Sudden discharge of water",
+      "role": "grant",
+      "perils": ["sudden_pipe_burst"],
+      "text": "We cover sudden and accidental discharge or overflow of water from a plumbing pipe that bursts inside the dwelling, including damage to walls, cabinets, and flooring from that sudden discharge."
+    },
+    {
+      "id": "HO242-C3",
+      "title": "Gradual leakage excluded",
+      "role": "exclusion",
+      "perils": ["gradual_leak"],
+      "text": "We do not cover loss caused by gradual leakage, seepage, or deterioration, including repeated seepage behind a cabinet, whether or not the insured was aware of it."
+    },
+    {
+      "id": "HO242-C4",
+      "title": "Flood excluded",
+      "role": "exclusion",
+      "perils": ["flood"],
+      "text": "We do not cover loss caused by flood, surface water, storm surge, or tidal water, including Galveston Bay storm surge and tidal water, whether or not driven by wind."
+    },
+    {
+      "id": "HO242-C5",
+      "title": "Windstorm and hail",
+      "role": "grant",
+      "perils": ["wind_hail"],
+      "text": "We cover direct physical loss to the dwelling caused by windstorm or hail, including holes in roof shingles and resulting interior water only when the wind or hail first makes an opening."
+    },
+    {
+      "id": "HO242-C6",
+      "title": "Theft",
+      "role": "grant",
+      "perils": ["theft"],
+      "text": "We cover theft of personal property from the dwelling."
+    },
+    {
+      "id": "HO242-C7",
+      "title": "Theft police-report condition",
+      "role": "condition",
+      "perils": ["theft"],
+      "text": "Theft coverage applies only if you file a police report and give us the report number. Until that report is provided, coverage for the theft is unclear and the notice is incomplete."
+    },
+    {
+      "id": "HO242-C8",
+      "title": "Deductibles",
+      "role": "deductible",
+      "perils": [],
+      "text": "The all-other-perils deductible is $2,500. The windstorm or hail deductible is 2% of Coverage A, which is $10,200 on the $510,000 dwelling limit."
+    },
+    {
+      "id": "HO242-C9",
+      "title": "Policy period",
+      "role": "period",
+      "perils": [],
+      "text": "This policy applies only to loss that occurs during the policy period from 2026-04-01 through 2027-04-01, beginning and ending at 12:01 a.m. local time at the premises. A loss date outside that period is flagged and is not treated as a covered loss."
+    },
+    {
+      "id": "HO242-C10",
+      "title": "Notice is not a payment decision",
+      "role": "notice",
+      "perils": [],
+      "text": "Filing a notice of loss does not approve a claim and does not promise payment. Any coverage decision is made later, in writing, by Northline Mutual."
+    },
+    {
+      "id": "HO242-C11",
+      "title": "Fire and lightning",
+      "role": "grant",
+      "perils": ["fire"],
+      "text": "We cover sudden and accidental loss to the dwelling caused by fire or lightning."
+    }
+  ]
+}
