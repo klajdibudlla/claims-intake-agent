@@ -1,9 +1,9 @@
 import { deleteClaims, saveClaim } from "./claims-store";
 import { checkCoverage } from "./coverage";
 import { explainClaim } from "./explain";
-import { guardReply, replyPromisesPayment } from "./guard";
+import { guardReply, matchesWithoutNegation, replyPromisesPayment } from "./guard";
 import { analyzeTranscript } from "./intake";
-import { chatComplete, llmConfigured, llmModel, type ChatCompletion } from "./llm";
+import { assistantText, chatComplete, llmConfigured, llmModel, type ChatCompletion } from "./llm";
 import { getPolicy, policies } from "./policies";
 import { emitTrace } from "./prism";
 import { decideRoute } from "./routing";
@@ -46,23 +46,33 @@ function scrubForeign(reply: string, policy: Policy): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
+const PAYMENT_DISCLAIMER =
+  /promise(?: of)? payment|payment decision|not an approval|can(?:not|'t| not) approve|will not (?:approve|promise)|won'?t promise|not (?:approved|denied)|neither approved nor denied/i;
+
 function acceptable(reply: string, claim: Claim, policy: Policy): boolean {
-  if (reply.trim().length < 80) return false;
+  if (!reply.trim()) return false;
   if (replyPromisesPayment(reply)) return false;
   if (!reply.includes(claim.id)) return false;
   const primary = claim.citedClauses[0];
   if (primary && !reply.includes(primary.id)) return false;
   if (scrubForeign(reply, policy) !== reply.replace(/\s+/g, " ").trim()) return false;
+  if (claim.coverageResult !== "covered" && matchesWithoutNegation(reply, /\b(?:is|was|are) covered\b/i)) return false;
+  if (claim.coverageResult !== "excluded" && matchesWithoutNegation(reply, /\b(?:is|was|are) excluded\b/i)) return false;
   return true;
 }
 
 function modelReplyOk(reply: string, claim: Claim, policy: Policy, askedPayment: boolean): boolean {
   if (!acceptable(reply, claim, policy)) return false;
-  if (askedPayment && !/can(?:not|'t) promise payment|not a payment decision/i.test(reply)) return false;
-  if (claim.documentsRequested.includes("police_report") && !/police report/i.test(reply)) return false;
-  if (claim.flags.includes("outside_policy_period") && !/flag/i.test(reply)) return false;
-  if (claim.route === "human_escalation" && !/person|escalat/i.test(reply)) return false;
-  if (claim.coverageResult === "excluded" && !/exclusion|do not cover|not a denial/i.test(reply)) return false;
+  if (askedPayment && !PAYMENT_DISCLAIMER.test(reply)) return false;
+  if (claim.documentsRequested.includes("police_report") && !(/police/i.test(reply) && /report/i.test(reply))) return false;
+  if (claim.flags.includes("outside_policy_period") && !/flag|outside the policy period/i.test(reply)) return false;
+  if (claim.route === "human_escalation" && !/person|escalat|human|someone|specialist|staff/i.test(reply)) return false;
+  if (
+    claim.coverageResult === "excluded" &&
+    !/exclu|do not cover|don't cover|does not cover|doesn't cover|not covered|not a denial/i.test(reply)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -87,7 +97,8 @@ async function runModelLoop(input: TurnInput, policy: Policy, ctx: ToolContext):
   let sawUsage = false;
   let reply = "";
 
-  for (let round = 0; round < 4; round += 1) {
+  // The prompt asks for five tools, then an answer. Eight rounds covers that plus one retry.
+  for (let round = 0; round < 8; round += 1) {
     const completion: ChatCompletion = await chatComplete({
       model: llmModel(),
       messages,
@@ -103,7 +114,7 @@ async function runModelLoop(input: TurnInput, policy: Policy, ctx: ToolContext):
     if (!message) break;
     const toolCalls = message.tool_calls ?? [];
     if (!toolCalls.length) {
-      reply = typeof message.content === "string" ? message.content : "";
+      reply = assistantText(message.content);
       break;
     }
     messages.push({
@@ -206,7 +217,7 @@ export async function runClaimsTurn(input: TurnInput): Promise<TurnResult> {
   await emitTrace({
     model,
     inputMessages: input.messages.map((message) => ({ role: message.role, content: message.content })),
-    outputMessage: { role: "assistant", content: reply },
+    outputMessage: reply,
     latencyMs: Date.now() - started,
     sessionId: input.sessionId,
     promptTokens,

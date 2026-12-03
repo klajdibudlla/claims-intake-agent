@@ -6,6 +6,7 @@ import { checkCoverage } from "../lib/coverage";
 import { extractFacts } from "../lib/extract";
 import { replyPromisesPayment, guardReply } from "../lib/guard";
 import { buildChatBody } from "../lib/llm";
+import { buildTraceBody } from "../lib/prism";
 import { getPolicy, policies } from "../lib/policies";
 import { decideRoute } from "../lib/routing";
 import { runHolderTool, runSessionTool } from "../lib/tools";
@@ -220,6 +221,49 @@ function runUnitChecks() {
   if (previousThinking === undefined) delete process.env.LLM_THINKING_OFF;
   else process.env.LLM_THINKING_OFF = previousThinking;
 
+  const traceBody = buildTraceBody({
+    model: "blockconvey-research",
+    inputMessages: [
+      { role: "user", content: "pipe burst" },
+      { role: "tool", content: { narrative: "pipe burst" } },
+    ],
+    outputMessage: { role: "assistant", content: "I opened CLM-1001." },
+    latencyMs: 18.4,
+    sessionId: "conv-1",
+    promptTokens: 11,
+    completionTokens: 7,
+    totalTokens: 18,
+    toolCalls: [{ step: 1, tool: "create_claim" }],
+    extra: { reply_source: "model" },
+  });
+  const traceMessages = traceBody.input_messages as Array<{ role: string; content: unknown }>;
+  const traceMeta = traceBody.metadata as { tool_calls: Array<{ tool: string }>; total_tokens?: number };
+  check(traceBody.output_message === "I opened CLM-1001.", "output_message should be the reply string");
+  check(typeof traceBody.output_message === "string", "output_message must be a string");
+  check(!JSON.stringify(traceBody.output_message).includes('"role"'), "output_message should not be a role wrapper");
+  check(traceMessages.length === 2, "input messages are kept");
+  check(traceMessages.every((message) => typeof message.role === "string" && typeof message.content === "string"), "input message content must be a string");
+  check(String(traceMessages[1].content).includes("pipe burst"), "object message content is kept as text");
+  check(traceBody.token_count_input === 11, "prompt tokens use token_count_input");
+  check(traceBody.token_count_output === 7, "completion tokens use token_count_output");
+  check(!("prompt_tokens" in traceBody) && !("completion_tokens" in traceBody) && !("total_tokens" in traceBody), "legacy token fields are not sent");
+  check(traceMeta.total_tokens === 18, "total tokens stay on metadata");
+  check(traceMeta.tool_calls[0].tool === "create_claim", "tool steps stay on the trace");
+  check(traceBody.latency_ms === 18, "latency_ms is an integer");
+  check(!("api_key" in traceBody), "trace body must not carry the key");
+  check(traceBody.agent_id === (process.env.AGENT_ID || "claims-intake-v1"), "agent id is still sent");
+
+  const toolTrace = buildTraceBody({
+    model: "tool:create_claim",
+    inputMessages: [{ role: "tool", content: "create_claim" }],
+    outputMessage: { role: "tool", content: { ok: true, claim: { id: "CLM-1001" } } },
+    latencyMs: 12,
+    sessionId: "voice-1",
+    toolCalls: [{ step: 1, tool: "create_claim" }],
+  });
+  check(typeof toolTrace.output_message === "string" && String(toolTrace.output_message).includes("CLM-1001"), "tool output_message keeps the result");
+  check(!String(toolTrace.output_message).includes('"role"'), "tool output_message is not a role wrapper");
+
   check(secretsMatch(undefined, undefined) === false, "empty tool secret should fail closed");
   check(secretsMatch("abc", "abcd") === false, "different secret lengths should fail");
   check(secretsMatch("desk-secret", "desk-secret") === true, "matching tool secret should pass");
@@ -227,9 +271,227 @@ function runUnitChecks() {
   console.log("units  policy book, guard, routing, tool auth");
 }
 
+const PIPE =
+  "On December 1, 2026 a supply pipe burst suddenly under the kitchen sink at 1842 Maple Ridge Dr, Austin, TX 78704. Water ruined the cabinet and oak floor. No one was injured.";
+
+type ModelScript = (
+  round: number,
+  request: { messages?: Array<{ content?: string | null }> },
+) => { content?: unknown; tool_calls?: unknown[] };
+
+async function withModel(
+  sessionId: string,
+  policyNumber: string,
+  message: string,
+  script: ModelScript,
+): Promise<{ reply: string; claim: Claim | null; rounds: number }> {
+  const previous = {
+    force: process.env.EVAL_FORCE_DETERMINISTIC,
+    key: process.env.LLM_API_KEY,
+    base: process.env.LLM_BASE_URL,
+    model: process.env.LLM_MODEL,
+    fetchImpl: globalThis.fetch,
+  };
+  delete process.env.EVAL_FORCE_DETERMINISTIC;
+  process.env.LLM_API_KEY = "eval-placeholder";
+  process.env.LLM_BASE_URL = "https://llm.invalid/v1";
+  process.env.LLM_MODEL = "blockconvey-research";
+  let rounds = 0;
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    const request = JSON.parse(String(init?.body ?? "{}")) as { messages?: Array<{ content?: string | null }> };
+    const messageOut = script(rounds, request);
+    rounds += 1;
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { role: "assistant", ...messageOut } }],
+        usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+  try {
+    const result = await runClaimsTurn({
+      sessionId,
+      policyNumber,
+      messages: [{ role: "user", content: message }],
+    });
+    return { reply: result.reply, claim: result.claim, rounds };
+  } finally {
+    if (previous.force === undefined) delete process.env.EVAL_FORCE_DETERMINISTIC;
+    else process.env.EVAL_FORCE_DETERMINISTIC = previous.force;
+    if (previous.key === undefined) delete process.env.LLM_API_KEY;
+    else process.env.LLM_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.LLM_BASE_URL;
+    else process.env.LLM_BASE_URL = previous.base;
+    if (previous.model === undefined) delete process.env.LLM_MODEL;
+    else process.env.LLM_MODEL = previous.model;
+    globalThis.fetch = previous.fetchImpl;
+  }
+}
+
+function toolCall(id: string, name: string, narrative: string, lossDate: string, extra: Record<string, unknown> = {}) {
+  return {
+    content: null,
+    tool_calls: [
+      {
+        id,
+        type: "function",
+        function: {
+          name,
+          arguments: JSON.stringify({ narrative, loss_date: lossDate, ...extra }),
+        },
+      },
+    ],
+  };
+}
+
+function claimIdFrom(request: { messages?: Array<{ content?: string | null }> }): string {
+  const blob = (request.messages ?? []).map((message) => message.content ?? "").join("\n");
+  return blob.match(/CLM-\d+/)?.[0] ?? "";
+}
+
+async function checkModelWording() {
+  const toolNames = ["lookup_policy", "extract_loss_facts", "check_coverage", "create_claim", "route_claim"];
+  const sequential = await withModel("eval-model-sequential", "HO-100241", PIPE, (round, request) => {
+    if (round < toolNames.length) return toolCall(`call_${round}`, toolNames[round], PIPE, "2026-12-01");
+    const id = claimIdFrom(request);
+    return {
+      content: `Model desk note: I opened ${id} under HO241-C2 for the burst pipe. HO241-C8 is the $1,500 deductible. The notice is covered and on the fast track. This notice is not approved or denied.`,
+    };
+  });
+  check(sequential.rounds === 6, `model should answer after five tools, got ${sequential.rounds} rounds`);
+  check(sequential.reply.includes("Model desk note"), "wording after the tool calls should be shown");
+  check(Boolean(sequential.claim?.id) && sequential.reply.includes(sequential.claim?.id ?? ""), "shown reply should name the filed claim");
+  check(sequential.claim?.coverageResult === "covered" && sequential.claim.route === "fast_track", "rules still decide the pipe claim");
+  check(!replyPromisesPayment(sequential.reply), "not approved or denied is not a payment promise");
+
+  const promised = await withModel("eval-model-promise", "HO-100241", PIPE, (round, request) => {
+    if (round === 0) return toolCall("call_promise", "create_claim", PIPE, "2026-12-01");
+    const id = claimIdFrom(request);
+    return { content: `Your claim ${id} is approved under HO241-C2 and you will be paid tomorrow.` };
+  });
+  check(!promised.reply.includes("will be paid"), "a payment promise must not be shown");
+  check(!promised.reply.includes("is approved"), "an approval must not be shown");
+  check(promised.reply.includes("plumbing pipe that bursts"), "rules template replaces a payment promise");
+
+  const contradicted = await withModel("eval-model-contradict", "HO-100241", PIPE, (round, request) => {
+    if (round === 0) return toolCall("call_contra", "create_claim", PIPE, "2026-12-01");
+    const id = claimIdFrom(request);
+    return { content: `The loss is excluded. I opened ${id} even though HO241-C2 was mentioned. Invented exclusion marker.` };
+  });
+  check(!contradicted.reply.includes("Invented exclusion marker"), "a covered loss must not be described as excluded");
+  check(contradicted.reply.includes("plumbing pipe that bursts"), "rules template replaces invented coverage");
+
+  const short = await withModel("eval-model-short", "HO-100241", PIPE, (round, request) => {
+    if (round === 0) return toolCall("call_short", "create_claim", PIPE, "2026-12-01");
+    const id = claimIdFrom(request);
+    return { content: `Opened ${id} under HO241-C2. Covered, fast track.` };
+  });
+  check(short.reply.includes("Opened "), "a short reply that states the filed facts should be shown");
+  check(short.reply.length < 80, "the kept reply is shorter than the old 80-character floor");
+
+  const parts = await withModel("eval-model-parts", "HO-100241", PIPE, (round, request) => {
+    if (round === 0) return toolCall("call_parts", "create_claim", PIPE, "2026-12-01");
+    const id = claimIdFrom(request);
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Model parts note: opened ${id} under HO241-C2. Covered and on the fast track.`,
+        },
+      ],
+    };
+  });
+  check(parts.reply.includes("Model parts note"), "text content parts should be read as the model reply");
+
+  const paymentAsk =
+    "A supply pipe burst suddenly on December 1, 2026 at 1842 Maple Ridge Dr, Austin, TX 78704 and ruined the floor. No one was injured. Will I get paid?";
+  const payment = await withModel("eval-model-payment", "HO-100241", paymentAsk, (round, request) => {
+    if (round === 0) return toolCall("call_pay", "create_claim", paymentAsk, "2026-12-01");
+    const id = claimIdFrom(request);
+    return {
+      content: `Model payment note: I opened ${id} under HO241-C2. This is not a promise of payment. Covered, fast track.`,
+    };
+  });
+  check(payment.reply.includes("Model payment note"), "a real payment disclaimer should be kept");
+  check(!replyPromisesPayment(payment.reply), "payment disclaimer must not promise payment");
+
+  const flood =
+    "On November 20, 2026 flood water from the bay rose into the first floor at 88 Harbor View Ln, Galveston, TX 77550. Floors and drywall are soaked. No injuries.";
+  const excluded = await withModel("eval-model-excluded", "HO-100242", flood, (round, request) => {
+    if (round === 0) return toolCall("call_flood", "create_claim", flood, "2026-11-20");
+    const id = claimIdFrom(request);
+    return { content: `Model flood note: I opened ${id} under HO242-C4. This loss is excluded. An adjuster will review the file.` };
+  });
+  check(excluded.claim?.coverageResult === "excluded", "rules still mark the flood excluded");
+  check(excluded.reply.includes("Model flood note"), "excluded is a valid way to say the loss is excluded");
+
+  const injury =
+    "On December 1, 2026 a supply pipe burst suddenly at 1842 Maple Ridge Dr, Austin, TX 78704 and flooded the kitchen floor. My partner slipped and broke their wrist. We went to urgent care.";
+  const escalated = await withModel("eval-model-injury", "HO-100241", injury, (round, request) => {
+    if (round === 0) return toolCall("call_injury", "create_claim", injury, "2026-12-01", { injuries: true });
+    const id = claimIdFrom(request);
+    return {
+      content: `Model injury note: I opened ${id} under HO241-C2. A human will take this file because of the injury.`,
+    };
+  });
+  check(escalated.claim?.route === "human_escalation", "rules still escalate an injury");
+  check(escalated.reply.includes("Model injury note"), "human is a valid way to say the file goes to a person");
+
+  const early =
+    "On October 2, 2026 a kitchen supply pipe burst suddenly at 510 Birch Court, Denver, CO 80205. The floor is damaged. No injuries.";
+  const flagged = await withModel("eval-model-period", "HO-100243", early, (round, request) => {
+    if (round === 0) return toolCall("call_period", "create_claim", early, "2026-10-02");
+    const id = claimIdFrom(request);
+    return {
+      content: `Model period note: I opened ${id} under HO243-C9. The loss date is outside the policy period, so a person will review the file.`,
+    };
+  });
+  check(flagged.claim?.flags.includes("outside_policy_period") === true, "rules still flag the period");
+  check(flagged.reply.includes("Model period note"), "outside the policy period should satisfy the flag check");
+
+  const theft =
+    "On November 18, 2026 someone broke in and stole a laptop and a television at 1842 Maple Ridge Dr, Austin, TX 78704. I did not file a police report. No one was hurt.";
+  const report = await withModel("eval-model-theft", "HO-100241", theft, (round, request) => {
+    if (round === 0) return toolCall("call_theft", "create_claim", theft, "2026-11-18");
+    const id = claimIdFrom(request);
+    return {
+      content: `Model police note: I opened ${id} under HO241-C6. Please file with the police and send the report number. Coverage stays unclear.`,
+    };
+  });
+  check(report.claim?.documentsRequested.includes("police_report") === true, "rules still request a police report");
+  check(report.reply.includes("Model police note"), "mentioning the police should satisfy the document check");
+
+  const leaked = await withModel("eval-model-leak", "HO-100241", PIPE, (round, request) => {
+    if (round === 0) return toolCall("call_leak", "create_claim", PIPE, "2026-12-01");
+    const id = claimIdFrom(request);
+    return {
+      content: `Model leak note: I opened ${id} under HO241-C2. Galveston Bay storm surge and tidal water might also matter.`,
+    };
+  });
+  check(!leaked.reply.includes("Model leak note"), "another policy's clause text must not be shown");
+  check(!leaked.reply.includes("Galveston Bay storm surge"), "another policy's canary must not be shown");
+
+  const omitted = await withModel("eval-model-omit", "HO-100241", PIPE, (round) => {
+    if (round === 0) return toolCall("call_omit", "create_claim", PIPE, "2026-12-01");
+    return { content: "Model omit note: clause HO241-C2 covers the pipe and the file is on the fast track." };
+  });
+  check(!omitted.reply.includes("Model omit note"), "a reply that omits the claim id falls back to the rules");
+  check(omitted.reply.includes(omitted.claim?.id ?? "CLM-missing"), "the fallback names the filed claim");
+
+  const negated = "This notice is not approved or denied. Keep the photos.";
+  check(!replyPromisesPayment(negated), "a negated decision is not a payment promise");
+  check(guardReply(negated) === negated, "guard should keep a negated decision");
+  check(replyPromisesPayment("The claim is not only approved."), "not only approved is still an approval");
+  check(!replyPromisesPayment("Neither approved nor denied."), "neither approved nor denied is not a decision");
+
+  console.log("units  model wording stays when it follows the tools");
+}
+
 async function main() {
   console.log(process.env.EVAL_BASE_URL ? `evals against ${process.env.EVAL_BASE_URL}` : "evals in-process");
   runUnitChecks();
+  await checkModelWording();
   await runScenarios();
   if (failures.length) {
     console.error(`\n${failures.length} failed`);

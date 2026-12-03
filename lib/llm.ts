@@ -38,6 +38,24 @@ export function llmModel(): string {
   return process.env.LLM_MODEL || "gpt-4o-mini";
 }
 
+/** Read assistant text from a string or from OpenAI-style content parts. */
+export function assistantText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      if (typeof part === "string") return part;
+      if (!part || typeof part !== "object") return "";
+      const record = part as { text?: unknown; content?: unknown };
+      if (typeof record.text === "string") return record.text;
+      if (typeof record.content === "string") return record.content;
+      return "";
+    })
+    .filter((part) => part.trim().length > 0)
+    .join("\n")
+    .trim();
+}
+
 export async function chatComplete(input: Record<string, unknown>): Promise<ChatCompletion> {
   const apiKey = process.env.LLM_API_KEY;
   if (!apiKey) throw new Error("LLM_API_KEY is not set");
