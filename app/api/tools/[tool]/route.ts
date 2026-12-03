@@ -45,10 +45,11 @@ export async function POST(request: Request, context: { params: Promise<{ tool: 
   ).slice(0, 80);
   const result = runHolderTool(tool, args, sessionId);
 
+  const safeOutput = traceSafe(result.output);
   await emitTrace({
     model: `tool:${tool}`,
     inputMessages: [{ role: "tool", content: tool }],
-    outputMessage: { role: "tool", content: traceSafe(result.output) },
+    outputMessage: typeof safeOutput === "string" ? safeOutput : JSON.stringify(safeOutput),
     latencyMs: Date.now() - started,
     sessionId,
     toolCalls: result.steps,
