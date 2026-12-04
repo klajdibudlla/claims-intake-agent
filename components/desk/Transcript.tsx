@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Check, ChevronRight, Copy, RotateCcw } from "lucide-react";
 import { Mark } from "../Brand";
+import { PrismChip } from "./PrismChip";
 import { MarkdownMessage } from "./Markdown";
 import { ShimmerText } from "./ShimmerText";
 import { StepsCard } from "./Steps";
@@ -143,6 +144,7 @@ export function Transcript({
                   </div>
                 )
               ) : null}
+              {turn.trace && turn.content ? <PrismChip trace={turn.trace} /> : null}
               {turn.note ? <p className="text-[12px] leading-5 text-muted">{turn.note}</p> : null}
               {turn.stopped ? <p className="text-[12px] text-muted">Stopped</p> : null}
               {turn.failed ? (

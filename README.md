@@ -96,8 +96,10 @@ Do not commit `.env.local`. Names only belong in `.env.example`.
 The browser session comes from the httpOnly demo cookie. Scripts may instead send `demo_auth: { "policy_number": "HO-100241", "last_name": "Chen" }`.
 
 ```json
-{ "reply": "...", "claim": { "id": "CLM-1001", "coverageResult": "covered", "route": "fast_track" }, "session_id": "conv-1" }
+{ "reply": "...", "claim": { "id": "CLM-1001", "coverageResult": "covered", "route": "fast_track" }, "session_id": "conv-1", "trace": { "status": "sent", "httpStatus": 200, "traceId": "…", "agentId": "claims-intake-v1" } }
 ```
+
+`trace` is the public result of the PRISM POST for that turn (`sent`, `failed`, or `skipped`). It carries the trace id, HTTP status, and POST latency when PRISM returns them. It never includes `PRISMTRACE_API_KEY`. A browser that sends `Accept: text/event-stream` gets the same receipt on a `trace` event and on the final `done` event. `skipped` means the key is not configured.
 
 `claim` is `null` when the desk still needs a fact, or when it refuses the request. Optional `attachments` are `{ "name", "mime", "size" }` only. The bytes are not stored.
 
@@ -211,7 +213,7 @@ The call ends itself when any of these happen:
 
 `lib/prism.ts` POSTs to `${PRISMTRACE_HOST}/api/traces` and waits for the response. The key header is `X-PRISMtrace-Key`. Tracing does nothing when the key is empty, and failures are logged as a status code only.
 
-Each chat turn is one trace. Tool calls from that turn are steps in `metadata.tool_calls`. Each ElevenLabs tool request is its own trace with `model` set to `tool:<name>`. An adjuster decision is its own trace with `model` `human-adjuster`, the same `agent_id`, and `metadata.actor` `human_adjuster`. A separate trajectory endpoint was not documented, so steps stay on the trace. See `prism-summary.md` and the standing rule in `AGENTS.md`.
+Each chat turn is one trace. Tool calls from that turn are steps in `metadata.tool_calls`. Each ElevenLabs tool request is its own trace with `model` set to `tool:<name>` and `metadata.channel` `voice`. A spoken assistant line from the in-app call is its own trace via `POST /api/voice/trace`, also tagged `channel` `voice`. An adjuster decision is its own trace with `model` `human-adjuster`, the same `agent_id`, and `metadata.actor` `human_adjuster`. A separate trajectory endpoint was not documented, so steps stay on the trace. The chat shows the public receipt under the reply. See `prism-summary.md` and the standing rule in `AGENTS.md`.
 
 ## Tests
 

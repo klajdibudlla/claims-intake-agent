@@ -1,4 +1,4 @@
-import { commitDecision, getClaim } from "../../../../../lib/claims-store";
+import { attachUpdateReceipt, commitDecision, getClaim } from "../../../../../lib/claims-store";
 import { currentAdjuster } from "../../../../../lib/adjuster-session";
 import { emitTrace } from "../../../../../lib/prism";
 import type { AuditAction } from "../../../../../lib/types";
@@ -43,7 +43,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!result.ok) return Response.json({ error: result.error }, { status: 400 });
 
   const update = result.claim.updates[result.claim.updates.length - 1];
-  await emitTrace({
+  const trace = await emitTrace({
     model: "human-adjuster",
     inputMessages: [{ role: "user", content: `Decision ${body.action} for ${result.claim.id}` }],
     outputMessage: update?.text ?? `${adjuster.name} recorded ${body.action} on ${result.claim.id}.`,
@@ -53,8 +53,17 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       actor: "human_adjuster",
       decision: body.action,
       claim_id: result.claim.id,
+      reply_source: "human_adjuster",
     },
   });
+  if (update) {
+    update.trace = trace;
+    try {
+      await attachUpdateReceipt(result.claim.id, update.id, trace);
+    } catch (error) {
+      console.error(`PRISM receipt was not stored: ${error instanceof Error ? error.message : "error"}`);
+    }
+  }
 
   return Response.json({ claim: result.claim });
 }

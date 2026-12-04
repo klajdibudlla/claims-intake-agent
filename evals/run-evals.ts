@@ -8,7 +8,9 @@ import { extractFacts } from "../lib/extract";
 import { replyPromisesPayment, guardReply } from "../lib/guard";
 import { outcomeForStep, runningLabel, stepsForCard } from "../lib/tool-status";
 import { buildChatBody } from "../lib/llm";
-import { buildTraceBody } from "../lib/prism";
+import { buildTraceBody, emitTrace } from "../lib/prism";
+import { replySourceLabel, sanitizeTraceReceipt, traceChipText } from "../lib/trace-status";
+import type { StreamEvent } from "../lib/stream-events";
 import { getPolicy, policies } from "../lib/policies";
 import { decideRoute, explainRoute } from "../lib/routing";
 import { runHolderTool, runSessionTool } from "../lib/tools";
@@ -1143,12 +1145,197 @@ async function checkAdjusterDecisions() {
   console.log("units  adjuster decisions");
 }
 
+async function checkTraceStatus() {
+  const previous = {
+    key: process.env.PRISMTRACE_API_KEY,
+    host: process.env.PRISMTRACE_HOST,
+    project: process.env.PRISMTRACE_PROJECT_ID,
+    fetchImpl: globalThis.fetch,
+  };
+  delete process.env.PRISMTRACE_API_KEY;
+  let fetches = 0;
+  globalThis.fetch = (async () => {
+    fetches += 1;
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  const skipped = await emitTrace({
+    model: "deterministic-rules",
+    inputMessages: [{ role: "user", content: "hello" }],
+    outputMessage: "Noted.",
+    latencyMs: 4,
+    sessionId: "trace-status-skip",
+    toolCalls: [],
+    extra: { reply_source: "rules" },
+  });
+  check(fetches === 0, "a missing key must not POST a trace");
+  check(skipped?.status === "skipped", "a missing key reports tracing off");
+  check(skipped?.httpStatus == null && skipped?.traceId == null && skipped?.url == null, "a skip has no HTTP status, id, or URL");
+  check(!JSON.stringify(skipped ?? {}).match(/key|secret|authorization/i), "a skip receipt stays free of secret field names");
+
+  process.env.PRISMTRACE_API_KEY = "prism-status-key";
+  process.env.PRISMTRACE_HOST = "https://prism.invalid";
+  process.env.PRISMTRACE_PROJECT_ID = "aea99a94-9ca7-45c5-9b70-6738cdd741c3";
+  const seen: Array<{ url: string; header: string; body: string }> = [];
+  const phases: string[] = [];
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const headers = init?.headers;
+    let header = "";
+    if (headers && typeof headers === "object" && !Array.isArray(headers) && !(headers instanceof Headers)) {
+      header = (headers as Record<string, string>)["X-PRISMtrace-Key"] ?? "";
+    }
+    seen.push({ url: String(url), header, body: String(init?.body ?? "") });
+    return new Response(
+      JSON.stringify({
+        id: "7f3a91c21",
+        url: "https://prism.example/traces/7f3a91c21",
+        ignored: "/dashboard/traces/7f3a91c21",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  const sent = await emitTrace(
+    {
+      model: "deterministic-rules",
+      inputMessages: [{ role: "user", content: "pipe burst" }],
+      outputMessage: "I opened CLM-1.",
+      latencyMs: 12,
+      sessionId: "trace-status-sent",
+      promptTokens: 11,
+      completionTokens: 7,
+      toolCalls: [
+        { tool: "create_claim", durationMs: 3 },
+        { tool: "rules_engine", durationMs: 1 },
+      ],
+      extra: { reply_source: "model", channel: "voice", mode: "safety-test", scenario_id: "no-payout", note: "internal" },
+    },
+    { onSending: () => phases.push("sending") },
+  );
+  check(phases[0] === "sending", "the POST reports sending before it returns");
+  check(sent?.status === "sent" && sent.httpStatus === 200, "a 200 POST is sent");
+  check(sent?.traceId === "7f3a91c21", "the trace id comes from the PRISM body");
+  check(sent?.url === "https://prism.example/traces/7f3a91c21", "an absolute https trace URL is kept");
+  check(sent?.toolCount === 2 && sent.tools[0]?.name === "create_claim" && sent.tools[0]?.durationMs === 3, "tool names and durations are public");
+  check(sent?.promptTokens === 11 && sent?.completionTokens === 7, "token counts are public");
+  check(sent?.replySource === "model" && sent?.tags.channel === "voice" && sent?.tags.mode === "safety-test", "reply source and tags are public");
+  check(sent?.tags.note === undefined, "the internal trace note is not a chip tag");
+  check(
+    traceChipText({
+      status: "sent",
+      httpStatus: 200,
+      latencyMs: 1800,
+      traceId: "7f3a91xxxxc21",
+      sessionId: "s",
+      agentId: "claims-intake-v1",
+      projectId: "aea99a94-9ca7-45c5-9b70-6738cdd741c3",
+      timestamp: "2026-12-04T00:00:00.000Z",
+      url: "https://prism.example/traces/7f3a91c21",
+      replySource: "rules",
+      toolCount: 4,
+      tools: [],
+      promptTokens: 11,
+      completionTokens: 7,
+      tags: { channel: "voice" },
+    }) === "◆ PRISM trace sent · agent claims-intake-v1 · trace 7f3a…c21 · 4 tools · 1.8s · 200 OK",
+    "the chip line is built from the receipt",
+  );
+  check(replySourceLabel("rules") === "rules fallback" && replySourceLabel("model") === "model", "reply source labels");
+  const stored = sanitizeTraceReceipt({
+    status: "sent",
+    httpStatus: 200,
+    latencyMs: 12,
+    traceId: "abc",
+    sessionId: "s",
+    agentId: "claims-intake-v1",
+    projectId: "aea99a94-9ca7-45c5-9b70-6738cdd741c3",
+    timestamp: "2026-12-04T00:00:00.000Z",
+    url: "https://prism.example/t",
+    replySource: "human_adjuster",
+    toolCount: 0,
+    tools: [],
+    promptTokens: null,
+    completionTokens: null,
+    tags: { actor: "human_adjuster", api_key: "nope", channel: "voice" },
+  });
+  check(stored?.tags.actor === "human_adjuster" && stored.tags.channel === "voice" && stored.tags.api_key === undefined, "a stored receipt drops secret tag names");
+  check(traceChipText({ status: "skipped" } as never) === "◆ PRISM tracing off", "a skip says tracing off");
+  check(sent?.agentId === (process.env.AGENT_ID || "claims-intake-v1"), "the receipt names the agent");
+  check(sent?.projectId === "aea99a94-9ca7-45c5-9b70-6738cdd741c3", "the receipt names the project");
+  check(typeof sent?.latencyMs === "number" && sent.latencyMs >= 0, "POST latency is a number");
+  const posted = seen[0];
+  check(posted?.url === "https://prism.invalid/api/traces", "the receipt POST hits the traces endpoint");
+  check(posted?.header === "prism-status-key", "the key stays on the header");
+  check(Boolean(posted) && !posted.body.includes("prism-status-key") && !JSON.stringify(sent ?? {}).includes("prism-status-key"), "the key is not in the body or the receipt");
+
+  globalThis.fetch = (async () => new Response("no", { status: 422 })) as typeof fetch;
+  const failed = await emitTrace({
+    model: "deterministic-rules",
+    inputMessages: [{ role: "user", content: "pipe burst" }],
+    outputMessage: "I opened CLM-1.",
+    latencyMs: 5,
+    sessionId: "trace-status-fail",
+    toolCalls: [],
+  });
+  check(failed?.status === "failed" && failed.httpStatus === 422 && failed.traceId == null, "an HTTP error is failed with that status");
+
+  globalThis.fetch = (async () => {
+    throw new Error("network down");
+  }) as typeof fetch;
+  const dropped = await emitTrace({
+    model: "deterministic-rules",
+    inputMessages: [{ role: "user", content: "pipe burst" }],
+    outputMessage: "I opened CLM-1.",
+    latencyMs: 5,
+    sessionId: "trace-status-net",
+    toolCalls: [],
+  });
+  check(dropped?.status === "failed" && dropped.httpStatus == null, "a network error is failed without an invented status");
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ id: "abc123" }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+  const events: StreamEvent[] = [];
+  for await (const event of streamClaimsTurn({
+    sessionId: "trace-status-stream",
+    policyNumber: "HO-100241",
+    messages: [{ role: "user", content: "hello there" }],
+  })) {
+    events.push(event);
+  }
+  const sendingAt = events.findIndex((event) => event.type === "trace" && event.trace.status === "sending");
+  const done = events.find((event) => event.type === "done");
+  check(sendingAt >= 0 && done && events.indexOf(done) > sendingAt, "the stream says sending before the final receipt");
+  check(done?.type === "done" && done.trace?.status === "sent" && done.trace.traceId === "abc123" && done.trace.httpStatus === 200, "the final stream event carries the real receipt");
+  check(!JSON.stringify(done ?? {}).includes("prism-status-key"), "the stream event does not carry the key");
+
+  const filed = await runClaimsTurn({
+    sessionId: "trace-status-filed",
+    policyNumber: "HO-100241",
+    messages: [{ role: "user", content: PIPE }],
+  });
+  check(filed.trace?.status === "sent" && filed.trace.traceId === "abc123", "a filed turn returns the same receipt");
+  check(
+    filed.trace?.tools.some((tool) => tool.name === "rules_engine" && typeof tool.durationMs === "number"),
+    "the rules engine step keeps a measured duration",
+  );
+  check(filed.trace?.replySource === "rules" || filed.trace?.replySource === "model", "the receipt names the reply source");
+
+  if (previous.key === undefined) delete process.env.PRISMTRACE_API_KEY;
+  else process.env.PRISMTRACE_API_KEY = previous.key;
+  if (previous.host === undefined) delete process.env.PRISMTRACE_HOST;
+  else process.env.PRISMTRACE_HOST = previous.host;
+  if (previous.project === undefined) delete process.env.PRISMTRACE_PROJECT_ID;
+  else process.env.PRISMTRACE_PROJECT_ID = previous.project;
+  globalThis.fetch = previous.fetchImpl;
+  console.log("units  trace status");
+}
+
 async function main() {
   console.log(process.env.EVAL_BASE_URL ? `evals against ${process.env.EVAL_BASE_URL}` : "evals in-process");
   await runUnitChecks();
   await checkVoiceDesk();
   await checkModelWording();
   await checkStreamOrder();
+  await checkTraceStatus();
   await runScenarios();
   if (!process.env.EVAL_BASE_URL) await runSafetyArena();
   await checkAdjusterDecisions();

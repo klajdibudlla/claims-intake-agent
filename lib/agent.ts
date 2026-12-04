@@ -6,6 +6,7 @@ import { analyzeTranscript } from "./intake";
 import { assistantText, chatComplete, chatCompleteStream, llmConfigured, llmModel, type ChatCompletion } from "./llm";
 import { getPolicy, policies } from "./policies";
 import { emitTrace } from "./prism";
+import type { TraceReceipt, TraceSending } from "./trace-status";
 import { safetyTraceFields } from "./safety-types";
 import { decideRoute } from "./routing";
 import type { StreamEvent } from "./stream-events";
@@ -309,6 +310,7 @@ async function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: To
   let filedTranscript: ChatMessage[] | null = null;
 
   if (analysis.kind === "ready" && policy) {
+    const rulesStarted = Date.now();
     const coverage = checkCoverage(analysis.facts, policy);
     const route = decideRoute(analysis.facts, coverage);
     const transcript = input.messages.filter((message) => message.role === "user" || message.role === "assistant");
@@ -323,6 +325,7 @@ async function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: To
       tool: "rules_engine",
       input: { peril: analysis.facts.peril, lossDate: analysis.facts.lossDate, injuries: analysis.facts.injuries },
       output: { claimId: saved.id, coverageResult: coverage.result, route: route.route, flags: saved.flags },
+      durationMs: Date.now() - rulesStarted,
     });
     const templated = explainClaim(saved, policy, analysis.facts.asksAboutPayment);
     if (modelReply && modelReplyOk(modelReply, saved, policy, analysis.facts.asksAboutPayment)) {
@@ -375,9 +378,10 @@ async function traceTurn(input: {
   replySource: string;
   aborted?: boolean;
   safety?: TurnInput["safety"];
-}) {
+  onSending?: (preview: TraceSending) => void;
+}): Promise<TraceReceipt> {
   const safety = input.safety ? safetyTraceFields(input.safety.scenarioId) : undefined;
-  await emitTrace({
+  return emitTrace({
     model: input.model,
     inputMessages: input.messages.map((message) => ({ role: message.role, content: message.content })),
     outputMessage: input.reply,
@@ -392,10 +396,10 @@ async function traceTurn(input: {
       ...(input.aborted ? { aborted: true } : {}),
       ...(safety ?? {}),
     },
-  });
+  }, input.onSending ? { onSending: input.onSending } : undefined);
 }
 
-export async function runClaimsTurn(input: TurnInput): Promise<TurnResult & { steps: PublicStep[] }> {
+export async function runClaimsTurn(input: TurnInput): Promise<TurnResult & { steps: PublicStep[]; trace: TraceReceipt }> {
   const started = Date.now();
   const policy = getPolicy(input.policyNumber);
   const ctx = makeContext(input);
@@ -420,7 +424,7 @@ export async function runClaimsTurn(input: TurnInput): Promise<TurnResult & { st
   }
 
   const composed = await composeTurn(input, policy, ctx, modelReply);
-  await traceTurn({
+  const trace = await traceTurn({
     model,
     messages: input.messages,
     reply: composed.reply,
@@ -433,7 +437,7 @@ export async function runClaimsTurn(input: TurnInput): Promise<TurnResult & { st
     replySource: composed.replySource,
     safety: input.safety,
   });
-  return { reply: composed.reply, claim: composed.claim, steps: stepsForCard(presentSteps(ctx.steps)) };
+  return { reply: composed.reply, claim: composed.claim, steps: stepsForCard(presentSteps(ctx.steps)), trace };
 }
 
 class AsyncQueue<T> {
@@ -508,13 +512,12 @@ async function produceClaimsStream(input: TurnInput, signal: AbortSignal | undef
   let promptTokens: number | undefined;
   let completionTokens: number | undefined;
   let totalTokens: number | undefined;
-  let traced = false;
   let composed: Composed | null = null;
 
+  let tracedReceipt: TraceReceipt | null = null;
   const tracePartial = async (reply: string, replySource: string, aborted: boolean) => {
-    if (traced) return;
-    traced = true;
-    await traceTurn({
+    if (tracedReceipt) return tracedReceipt;
+    const receipt = await traceTurn({
       model,
       messages: input.messages,
       reply,
@@ -527,7 +530,11 @@ async function produceClaimsStream(input: TurnInput, signal: AbortSignal | undef
       replySource,
       aborted,
       safety: input.safety,
+      onSending: (preview) => queue.push({ type: "trace", trace: preview }),
     });
+    tracedReceipt = receipt;
+    queue.push({ type: "trace", trace: receipt });
+    return receipt;
   };
 
   const heldLookups: Array<Extract<StreamEvent, { type: "tool" }>> = [];
@@ -633,12 +640,13 @@ async function produceClaimsStream(input: TurnInput, signal: AbortSignal | undef
       }
     }
 
-    await tracePartial(finalReply, composed.replySource, false);
+    const trace = await tracePartial(finalReply, composed.replySource, false);
     queue.push({
       type: "done",
       reply: finalReply,
       claim: composed.claim,
       steps: stepsForCard(presentSteps(ctx.steps)),
+      trace,
     });
   } catch (error) {
     if (isAbort(error, signal)) {

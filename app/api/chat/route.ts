@@ -115,6 +115,7 @@ export async function POST(request: Request) {
       claim: result.claim,
       steps: result.steps,
       session_id: sessionId,
+      trace: result.trace,
     });
   }
 
