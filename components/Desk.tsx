@@ -20,6 +20,7 @@ import { Sidebar } from "./desk/Sidebar";
 import { SignIn } from "./desk/SignIn";
 import { DeskSkeleton } from "./desk/Skeleton";
 import { Toasts } from "./desk/Toasts";
+import { PrismPill } from "./desk/PrismChip";
 import { Transcript } from "./desk/Transcript";
 import { VoiceControls } from "./desk/VoiceControls";
 import {
@@ -31,6 +32,7 @@ import {
   type VoiceSignal,
 } from "./desk/voiceDesk";
 import type { ToolTrace } from "./desk/model";
+import { isTraceReceipt, isTraceView, type TraceSending, type TraceView } from "../lib/trace-status";
 import type { PublicStep } from "../lib/tool-status";
 import type { StreamEvent } from "../lib/stream-events";
 
@@ -75,6 +77,10 @@ export function Desk() {
   const claimRef = useRef<PublicClaim | null>(null);
   const voiceTools = useRef<ToolTrace[]>([]);
   const voiceLiveRef = useRef(false);
+  const sessionRef = useRef(sessionId);
+  const voiceTimers = useRef(new Map<string, number>());
+  const voiceTraced = useRef(new Set<string>());
+  sessionRef.current = sessionId;
 
   function pushToast(toast: Omit<ToastItem, "id">) {
     const id = Date.now() + Math.random();
@@ -91,8 +97,10 @@ export function Desk() {
 
   useEffect(() => {
     const active = timers.current;
+    const voice = voiceTimers.current;
     return () => {
       active.forEach((id) => window.clearTimeout(id));
+      voice.forEach((id) => window.clearTimeout(id));
     };
   }, []);
 
@@ -179,7 +187,7 @@ export function Desk() {
         if (stop || !response.ok) return;
         const body = (await response.json()) as {
           claims?: PublicClaim[];
-          updates?: Array<{ id: string; text: string }>;
+          updates?: Array<{ id: string; text: string; trace?: unknown }>;
         };
         const incoming = body.claims ?? [];
         const updates = (body.updates ?? []).filter((update) => update.id && update.text);
@@ -214,6 +222,7 @@ export function Desk() {
               kind: "adjuster" as const,
               updateId: update.id,
               content: update.text,
+              trace: isTraceReceipt(update.trace) ? update.trace : undefined,
             })),
           ];
         });
@@ -424,6 +433,8 @@ export function Desk() {
         turn = { ...turn, stepsSettled: true };
       } else if (event.type === "replace") {
         turn = { ...turn, content: event.text, note: event.note, stepsSettled: true };
+      } else if (event.type === "trace") {
+        turn = { ...turn, trace: event.trace };
       } else if (event.type === "done") {
         turn = {
           ...turn,
@@ -431,6 +442,7 @@ export function Desk() {
           streaming: false,
           stepsSettled: true,
           failed: false,
+          trace: event.trace ?? turn.trace,
           tools: event.steps.map((step: PublicStep) => ({
             id: step.id,
             name: step.name,
@@ -540,7 +552,13 @@ export function Desk() {
           throw new Error("The reply ended early.");
         }
       } else {
-        const body = (await response.json()) as { reply?: string; claim?: PublicClaim | null; steps?: PublicStep[]; error?: string };
+        const body = (await response.json()) as {
+          reply?: string;
+          claim?: PublicClaim | null;
+          steps?: PublicStep[];
+          trace?: unknown;
+          error?: string;
+        };
         if (!body.reply) throw new Error(body.error || "The desk could not take that message.");
         applyEvent({ type: "reply_start" });
         applyEvent({
@@ -548,6 +566,7 @@ export function Desk() {
           reply: body.reply,
           claim: (body.claim ?? null) as StreamEvent extends { type: "done"; claim: infer ClaimShape } ? ClaimShape : never,
           steps: body.steps ?? [],
+          trace: isTraceReceipt(body.trace) ? body.trace : undefined,
         });
       }
     } catch (error) {
@@ -589,6 +608,75 @@ export function Desk() {
     await runTurn(history, sent);
   }
 
+  function patchVoiceTrace(key: string, trace: TraceView) {
+    setTurns((current) => current.map((turn) => (turn.voiceKey === key ? { ...turn, trace } : turn)));
+  }
+
+  function scheduleVoiceTrace(key: string, text: string) {
+    if (voiceTraced.current.has(key)) return;
+    const pendingTimer = voiceTimers.current.get(key);
+    if (pendingTimer) window.clearTimeout(pendingTimer);
+    const session = sessionRef.current;
+    const timer = window.setTimeout(() => {
+      voiceTimers.current.delete(key);
+      if (voiceTraced.current.has(key) || sessionRef.current !== session) return;
+      voiceTraced.current.add(key);
+      const sending: TraceSending = {
+        status: "sending",
+        sessionId: session,
+        agentId: "claims-intake-v1",
+        projectId: "aea99a94-9ca7-45c5-9b70-6738cdd741c3",
+        toolCount: 0,
+        replySource: "voice",
+      };
+      patchVoiceTrace(key, sending);
+      void (async () => {
+        try {
+          const response = await fetch("/api/voice/trace", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: session, text }),
+          });
+          const body = await readJson(response);
+          if (sessionRef.current !== session) return;
+          if (isTraceView(body.trace)) {
+            patchVoiceTrace(key, body.trace);
+            return;
+          }
+          patchVoiceTrace(key, {
+            ...sending,
+            status: "failed",
+            httpStatus: null,
+            latencyMs: 0,
+            traceId: null,
+            timestamp: new Date().toISOString(),
+            url: null,
+            tools: [],
+            promptTokens: null,
+            completionTokens: null,
+            tags: { channel: "voice" },
+          });
+        } catch {
+          if (sessionRef.current !== session) return;
+          patchVoiceTrace(key, {
+            ...sending,
+            status: "failed",
+            httpStatus: null,
+            latencyMs: 0,
+            traceId: null,
+            timestamp: new Date().toISOString(),
+            url: null,
+            tools: [],
+            promptTokens: null,
+            completionTokens: null,
+            tags: { channel: "voice" },
+          });
+        }
+      })();
+    }, 700);
+    voiceTimers.current.set(key, timer);
+  }
+
   function addVoiceTurn(role: "user" | "assistant", text: string, key: string) {
     stickRef.current = true;
     setTurns((current) => {
@@ -600,6 +688,7 @@ export function Desk() {
       }
       return [...current, { role, content: text, voiceKey: key }];
     });
+    if (role === "assistant" && text.trim()) scheduleVoiceTrace(key, text.trim());
   }
 
   function retry() {
@@ -686,6 +775,7 @@ export function Desk() {
             >
               Safety tests
             </Link>
+            <PrismPill traces={turns.map((turn) => turn.trace)} />
             <p className="hidden items-center gap-2 text-[12px] text-muted sm:flex">
               <span className={`size-1.5 rounded-full ${pending || voiceLive ? "bg-accent" : "bg-emerald-300"}`} />
               {voiceLive ? "On a call" : pending ? (turns.some((turn) => turn.streaming && turn.content) ? "Replying" : "Thinking") : "Ready"}

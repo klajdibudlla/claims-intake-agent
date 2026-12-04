@@ -6,6 +6,8 @@ import { DOCUMENT_OPTIONS, documentLabel, statusLabel } from "../../lib/claim-me
 import { explainRoute } from "../../lib/routing";
 import { perilLabel } from "../../lib/format";
 import type { AuditAction, Claim } from "../../lib/types";
+import { PrismChip } from "../desk/PrismChip";
+import { isTraceReceipt } from "../../lib/trace-status";
 import { Badge, toneFor } from "../ui/badge";
 import { Button } from "../ui/button";
 
@@ -205,7 +207,9 @@ export function ClaimDetail({
       <Section title="Audit">
         {claim.audit.length ? (
           <ol className="grid gap-3">
-            {claim.audit.map((event) => (
+            {claim.audit.map((event, index) => {
+              const trace = claim.updates[index]?.trace;
+              return (
               <li key={event.id}>
                 <p className="text-sm text-ink">
                   {event.actorName} · {event.action.replaceAll("_", " ")} · {when(event.at)}
@@ -214,8 +218,14 @@ export function ClaimDetail({
                 {event.documents.length ? (
                   <p className="mt-1 text-[12px] text-muted">{event.documents.map((id) => documentLabel(id)).join(", ")}</p>
                 ) : null}
+                {isTraceReceipt(trace) ? (
+                  <div className="mt-2">
+                    <PrismChip trace={trace} />
+                  </div>
+                ) : null}
               </li>
-            ))}
+              );
+            })}
           </ol>
         ) : (
           <p className="text-sm text-muted">No adjuster action yet.</p>
