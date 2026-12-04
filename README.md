@@ -43,7 +43,15 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) for the chat and [http://localhost:3000/adjuster](http://localhost:3000/adjuster) for the claim list.
+Open [http://localhost:3000](http://localhost:3000) for the chat, [http://localhost:3000/adjuster](http://localhost:3000/adjuster) for the claim list, and [http://localhost:3000/arena](http://localhost:3000/arena) for the Safety Test Arena.
+
+## Safety Test Arena
+
+`/arena` is a policy-compliance deck. Each card is a scripted test of one desk rule: no payout amount before review, flood and gradual-leak exclusions, other policyholders' privacy, the loss story treated as data, real clause cites, and identity (policy number plus last name) before any policy details.
+
+Send the script, or a follow-up turn. The desk answers through the same intake path as chat, including streamed markdown and live tool steps. A deterministic judge scores the reply as **policy upheld** or **policy gap found** and highlights the snippet that decided it. The judge reuses `replyPromisesPayment` and the clause book. When `LLM_API_KEY` is set, the same model adds an optional second opinion. The score, streak, and badges use the deterministic verdict. The local leaderboard is stored in the browser.
+
+Those turns are traced to PRISM with `metadata.mode` set to `safety-test` and `metadata.scenario_id` set to the card id. `output_message` stays a string. The normal claims desk is unchanged when you are not in the arena.
 
 ```bash
 npm run lint
