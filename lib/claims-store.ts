@@ -62,8 +62,18 @@ type StoredMutation<T> = { value: T; persist: boolean };
  */
 async function mutateStore<T>(mutate: (file: FileShape) => StoredMutation<T> | Promise<StoredMutation<T>>): Promise<T> {
   return enqueue(async () => {
+    let fresh = false;
     for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
-      const loaded = await readPersisted();
+      let loaded: Awaited<ReturnType<typeof readPersisted>>;
+      try {
+        loaded = await readPersisted(fresh ? { fresh: true } : undefined);
+      } catch (error) {
+        if (!(error instanceof ClaimConflict) || attempt === STORE_ATTEMPTS - 1) throw error;
+        fresh = true;
+        await delay(backoffMs(attempt));
+        continue;
+      }
+      fresh = false;
       const file = fromPersisted(loaded.file);
       ensureSeeds(file);
       const result = await mutate(file);
@@ -73,6 +83,7 @@ async function mutateStore<T>(mutate: (file: FileShape) => StoredMutation<T> | P
         return result.value;
       } catch (error) {
         if (!(error instanceof ClaimConflict) || attempt === STORE_ATTEMPTS - 1) throw error;
+        fresh = true;
         await delay(backoffMs(attempt));
       }
     }
@@ -376,8 +387,8 @@ function fromPersisted(raw: PersistedClaims | null): FileShape {
 }
 
 /** Reads never write. A 3s desk poll must not take the etag from a claim save. */
-async function load(): Promise<FileShape> {
-  const loaded = await readPersisted();
+async function load(options?: { fresh?: boolean }): Promise<FileShape> {
+  const loaded = await readPersisted(options?.fresh ? { fresh: true } : undefined);
   const file = fromPersisted(loaded.file);
   ensureSeeds(file);
   return file;
@@ -452,13 +463,17 @@ function stepsToTrace(steps: ToolStep[]): ClaimTraceStep[] {
 export async function listClaims(): Promise<Claim[]> {
   return enqueue(async () => {
     try {
-      return sortedClaims(await load());
+      return sortedClaims(await load({ fresh: true }));
     } catch (error) {
       if (!(error instanceof ClaimConflict)) throw error;
-      const loaded = await readPersisted();
-      const file = fromPersisted(loaded.file);
-      ensureSeeds(file);
-      return sortedClaims(file);
+      try {
+        return sortedClaims(await load());
+      } catch (again) {
+        if (!(again instanceof ClaimConflict)) throw again;
+        const file = fromPersisted(null);
+        ensureSeeds(file);
+        return sortedClaims(file);
+      }
     }
   });
 }

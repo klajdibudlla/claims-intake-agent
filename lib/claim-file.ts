@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
-import { BlobNotFoundError, BlobPreconditionFailedError, get, put } from "@vercel/blob";
+import { BlobNotFoundError, BlobPreconditionFailedError, head, put } from "@vercel/blob";
 
 const PATHNAME = "fnol/claims.json";
 const LOCAL_FILE = process.env.CLAIMS_STORE_PATH || "/tmp/fnol-claims.json";
@@ -8,16 +8,31 @@ export type PersistedClaims = { claims: unknown[]; seq: number };
 
 export type ClaimFileSnapshot = { file: PersistedClaims | null; etag: string | null; degraded: boolean };
 
+export type ClaimReadOptions = { fresh?: boolean };
+
 /** Eval-only stand-in for the private blob. Production never sets this. */
 export type ClaimFileIo = {
-  read: () => Promise<ClaimFileSnapshot>;
+  read: (options?: ClaimReadOptions) => Promise<ClaimFileSnapshot>;
   write: (file: PersistedClaims, etag: string | null, degraded: boolean) => Promise<string | null>;
 };
 
 let testIo: ClaimFileIo | null = null;
 
+/** Last etag this instance wrote. The blob CDN can serve an older body and etag after put(). */
+let remembered: { file: PersistedClaims; etag: string } | null = null;
+
 export function setClaimFileIoForTests(next: ClaimFileIo | null) {
   testIo = next;
+  remembered = null;
+}
+
+function rememberWrite(file: PersistedClaims, etag: string | null) {
+  if (!etag) return;
+  remembered = { file: structuredClone(file), etag };
+}
+
+function bareEtag(value: string): string {
+  return value.trim().replace(/^W\//i, "").replaceAll('"', "");
 }
 
 export class ClaimConflict extends Error {
@@ -69,29 +84,92 @@ function safeError(error: unknown): string {
   return error.message;
 }
 
-export async function readPersisted(): Promise<ClaimFileSnapshot> {
-  if (testIo) return testIo.read();
+/**
+ * A normal read prefers the body and etag from this instance's last put().
+ * `fresh` skips that copy. Blob reads use head() for the current etag, then a
+ * cache-busted fetch, because the CDN can return the previous version.
+ */
+export async function readPersisted(options?: ClaimReadOptions): Promise<ClaimFileSnapshot> {
+  if (!options?.fresh && remembered) {
+    return { file: structuredClone(remembered.file), etag: remembered.etag, degraded: false };
+  }
+  if (testIo) return testIo.read(options);
   if (claimStoreMode() === "file") return { file: readLocal(), etag: null, degraded: false };
-  try {
-    const result = await get(PATHNAME, { access: "private", useCache: false });
-    if (!result || result.statusCode !== 200 || !result.stream) return { file: null, etag: null, degraded: false };
-    const text = await new Response(result.stream).text();
+  return readBlobUncached();
+}
+
+async function fetchUncachedBody(blobUrl: string, etag: string): Promise<PersistedClaims | null> {
+  const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (!token) return null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const url = new URL(blobUrl);
+    url.searchParams.set("cache", "0");
+    url.searchParams.set("_", `${Date.now()}-${attempt}`);
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch (error) {
+      console.error(`Claim blob read failed: ${safeError(error)}`);
+      return null;
+    }
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      console.error(`Claim blob read failed: HTTP ${response.status}`);
+      return null;
+    }
+    const headerEtag = response.headers.get("etag") ?? "";
+    const text = await response.text();
+    if (headerEtag && bareEtag(headerEtag) !== bareEtag(etag)) continue;
     const file = parsePersisted(text);
     if (!file) {
       console.error("Claim blob JSON was not a claim file.");
-      return { file: readLocal(), etag: result.blob.etag, degraded: true };
+      return null;
     }
-    return { file, etag: result.blob.etag, degraded: false };
+    return file;
+  }
+  return null;
+}
+
+async function readBlobUncached(): Promise<ClaimFileSnapshot> {
+  try {
+    const meta = await head(PATHNAME);
+    if (remembered && bareEtag(remembered.etag) === bareEtag(meta.etag)) {
+      return { file: structuredClone(remembered.file), etag: meta.etag, degraded: false };
+    }
+    const file = await fetchUncachedBody(meta.url, meta.etag);
+    if (!file) {
+      console.error("Claim blob read stayed stale after cache-busting.");
+      throw new ClaimConflict();
+    }
+    remembered = { file: structuredClone(file), etag: meta.etag };
+    return { file, etag: meta.etag, degraded: false };
   } catch (error) {
-    if (error instanceof BlobNotFoundError) return { file: null, etag: null, degraded: false };
+    if (error instanceof ClaimConflict) throw error;
+    if (error instanceof BlobNotFoundError) {
+      remembered = null;
+      return { file: null, etag: null, degraded: false };
+    }
     console.error(`Claim blob read failed: ${safeError(error)}`);
+    if (remembered) return { file: structuredClone(remembered.file), etag: remembered.etag, degraded: false };
     return { file: readLocal(), etag: null, degraded: true };
   }
 }
 
 /** Returns the new etag. A degraded read never overwrites the shared blob. */
 export async function writePersisted(file: PersistedClaims, etag: string | null, degraded: boolean): Promise<string | null> {
-  if (testIo) return testIo.write(file, etag, degraded);
+  if (testIo) {
+    try {
+      const next = await testIo.write(file, etag, degraded);
+      rememberWrite(file, next);
+      return next;
+    } catch (error) {
+      if (error instanceof ClaimConflict) remembered = null;
+      throw error;
+    }
+  }
   if (claimStoreMode() === "file" || degraded) {
     writeLocal(file);
     return null;
@@ -106,9 +184,13 @@ export async function writePersisted(file: PersistedClaims, etag: string | null,
       ...(etag ? { ifMatch: etag } : {}),
     });
     writeLocal(file);
+    rememberWrite(file, result.etag);
     return result.etag;
   } catch (error) {
-    if (error instanceof BlobPreconditionFailedError) throw new ClaimConflict();
+    if (error instanceof BlobPreconditionFailedError) {
+      remembered = null;
+      throw new ClaimConflict();
+    }
     console.error(`Claim blob write failed: ${safeError(error)}`);
     writeLocal(file);
     return null;

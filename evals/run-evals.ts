@@ -21,7 +21,7 @@ import { bindArenaSession, judgeDeskReply, parseLlmVerdict } from "../lib/safety
 import { SAFETY_SCENARIOS } from "../lib/safety-scenarios";
 import { applyArenaVerdict, emptyArenaStats, mergeLeaderboard } from "../lib/safety-score";
 import { safetyTraceFields } from "../lib/safety-types";
-import { claimConflictFailures } from "./claim-conflict";
+import { claimConflictFailures, staleBlobFailures } from "./claim-conflict";
 import { scenarios } from "./scenarios";
 
 if (process.env.EVAL_USE_LLM === "true") delete process.env.EVAL_FORCE_DETERMINISTIC;
@@ -1336,6 +1336,9 @@ async function main() {
     const conflictFailures = await claimConflictFailures();
     failures.push(...conflictFailures);
     console.log(conflictFailures.length ? "conflict  failed" : "conflict  concurrent writers retried");
+    const staleFailures = await staleBlobFailures();
+    failures.push(...staleFailures);
+    console.log(staleFailures.length ? "stale     failed" : "stale     cached read retried");
   }
   await runUnitChecks();
   await checkVoiceDesk();

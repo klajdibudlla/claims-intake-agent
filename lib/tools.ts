@@ -1,5 +1,6 @@
 import { issueHolderToken, readHolderToken } from "./auth";
 import { checkCoverage } from "./coverage";
+import { ClaimConflict } from "./claim-file";
 import { rememberIntake, saveClaim } from "./claims-store";
 import { extractFacts, firstMissing } from "./extract";
 import { authenticateHolder, getPolicy, publicPolicySummary } from "./policies";
@@ -271,9 +272,15 @@ async function execute(name: string, args: Record<string, unknown>, ctx: ToolCon
     if (missing) return { ok: false, code: "incomplete", missing };
     const coverage = checkCoverage(facts, policy);
     const route = decideRoute(facts, coverage);
-    const claim = await saveClaim(ctx.sessionId, facts, coverage, route, ctx.attachments);
-    ctx.createdClaimIds.push(claim.id);
-    return { ok: true, claim };
+    try {
+      const claim = await saveClaim(ctx.sessionId, facts, coverage, route, ctx.attachments);
+      ctx.createdClaimIds.push(claim.id);
+      return { ok: true, claim };
+    } catch (error) {
+      if (!(error instanceof ClaimConflict)) throw error;
+      console.error("create_claim conflicted; the turn will still answer.");
+      return { ok: false, code: "store_conflict" };
+    }
   }
 
   return { ok: false, code: "unknown_tool", message: `Unknown tool ${name}` };
