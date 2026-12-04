@@ -230,6 +230,37 @@ export async function staleBlobFailures(): Promise<string[]> {
     check(truth.claims.some((claim) => claim && typeof claim === "object" && (claim as { id?: string }).id === first.id), "the fresh read did not drop the earlier claim");
 
     setClaimFileIoForTests({
+      async read(options) {
+        if (options?.fresh) {
+          freshReads += 1;
+          if (freshReads < 2) return { file: { claims: [], seq: 1000 }, etag: "etag-0", degraded: false };
+          return { file: clone(truth), etag: truthEtag, degraded: false };
+        }
+        staleReads += 1;
+        return { file: { claims: [], seq: 1000 }, etag: "etag-0", degraded: false };
+      },
+      async write(file, ifMatch) {
+        if (ifMatch !== truthEtag) throw new ClaimConflict();
+        truth = clone(file);
+        truthEtag = `etag-${truth.claims.length}`;
+        return truthEtag;
+      },
+    });
+    freshReads = 0;
+    const beforeLate = truth.claims.length;
+    const fourth = await saveClaim("stale-second-bust", burst, burstCoverage, decideRoute(burst, burstCoverage), []);
+    check(freshReads >= 2, "a cache-busted read that is still stale is fetched again");
+    check(truth.claims.length > beforeLate, "the later cache-busted read stores the claim");
+    check(
+      truth.claims.some((claim) => claim && typeof claim === "object" && (claim as { id?: string }).id === fourth.id),
+      "the second fresh read kept the new claim id",
+    );
+    check(
+      truth.claims.some((claim) => claim && typeof claim === "object" && (claim as { id?: string }).id === first.id),
+      "the second fresh read did not drop the earlier claim",
+    );
+
+    setClaimFileIoForTests({
       async read() {
         return { file: { claims: [], seq: 1000 }, etag: "stuck", degraded: false };
       },
