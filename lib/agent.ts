@@ -1,4 +1,5 @@
-import { deleteClaims, rememberIntake, saveClaim } from "./claims-store";
+import { ClaimConflict } from "./claim-file";
+import { buildClaim, deleteClaims, rememberIntake, saveClaim } from "./claims-store";
 import { checkCoverage } from "./coverage";
 import { explainClaim } from "./explain";
 import { guardReply, mentionsToken, matchesWithoutNegation, replyPromisesPayment } from "./guard";
@@ -301,6 +302,15 @@ type Composed = {
   replySource: "model" | "rules";
 };
 
+async function ignoreStoreConflict(work: () => Promise<unknown>) {
+  try {
+    await work();
+  } catch (error) {
+    if (!(error instanceof ClaimConflict)) throw error;
+    console.error("Claim save conflicted; the reply will still go out.");
+  }
+}
+
 async function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: ToolContext, modelReply: string): Promise<Composed> {
   const analysis = analyzeTranscript(input);
   let claim: Claim | null = null;
@@ -314,11 +324,29 @@ async function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: To
     const coverage = checkCoverage(analysis.facts, policy);
     const route = decideRoute(analysis.facts, coverage);
     const transcript = input.messages.filter((message) => message.role === "user" || message.role === "assistant");
-    const saved = await saveClaim(input.sessionId, analysis.facts, coverage, route, input.attachments ?? [], {
-      transcript,
-    });
+    let saved: Claim;
+    let persisted = true;
+    try {
+      saved = await saveClaim(input.sessionId, analysis.facts, coverage, route, input.attachments ?? [], {
+        transcript,
+      });
+    } catch (error) {
+      if (!(error instanceof ClaimConflict)) throw error;
+      console.error("Claim save conflicted; the reply will still go out.");
+      persisted = false;
+      saved = buildClaim(
+        ctx.createdClaimIds[0] ?? "CLM-pending",
+        input.sessionId,
+        analysis.facts,
+        policy.namedInsured,
+        coverage,
+        route,
+        input.attachments ?? [],
+        new Date().toISOString(),
+      );
+    }
     claim = saved;
-    filedId = saved.id;
+    filedId = persisted ? saved.id : null;
     filedTranscript = [...transcript, { role: "assistant", content: "" }];
     ctx.steps.push({
       step: ctx.steps.length + 1,
@@ -334,7 +362,7 @@ async function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: To
     } else {
       reply = templated;
     }
-    await deleteClaims(ctx.createdClaimIds.filter((id) => id !== saved.id));
+    await ignoreStoreConflict(() => deleteClaims(ctx.createdClaimIds.filter((id) => id !== saved.id)));
   } else if (analysis.kind !== "ready") {
     if (modelReply.trim()) {
       reply = modelReply;
@@ -342,11 +370,11 @@ async function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: To
     } else {
       reply = analysis.reply;
     }
-    await deleteClaims(ctx.createdClaimIds);
+    await ignoreStoreConflict(() => deleteClaims(ctx.createdClaimIds));
     claim = null;
   } else {
     reply = "This session is not signed in to a policy I can read.";
-    await deleteClaims(ctx.createdClaimIds);
+    await ignoreStoreConflict(() => deleteClaims(ctx.createdClaimIds));
     claim = null;
   }
 
@@ -355,8 +383,13 @@ async function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: To
   if (filedId && filedTranscript) {
     const last = filedTranscript[filedTranscript.length - 1];
     if (last) last.content = reply;
-    const filed = await rememberIntake(filedId, { steps: ctx.steps, transcript: filedTranscript });
-    if (filed) claim = filed;
+    try {
+      const filed = await rememberIntake(filedId, { steps: ctx.steps, transcript: filedTranscript });
+      if (filed) claim = filed;
+    } catch (error) {
+      if (!(error instanceof ClaimConflict)) throw error;
+      console.error("Claim save conflicted; the reply will still go out.");
+    }
   }
   return { reply, claim, replySource };
 }
@@ -655,6 +688,27 @@ async function produceClaimsStream(input: TurnInput, signal: AbortSignal | undef
       return;
     }
     console.error(`Claims stream failed: ${error instanceof Error ? error.message : "error"}`);
+    if (error instanceof ClaimConflict) {
+      const fallback = composed?.reply?.trim()
+        ? composed.reply
+        : guardReply(policy ? scrubForeign(modelReply || streamedText, policy) : modelReply || streamedText);
+      const reply = fallback.trim()
+        ? fallback
+        : "I have the notice. A person will read the file. This is not an approval or a denial.";
+      try {
+        const trace = await tracePartial(reply, composed?.replySource ?? "rules", false);
+        queue.push({
+          type: "done",
+          reply,
+          claim: composed?.claim ?? null,
+          steps: stepsForCard(presentSteps(ctx.steps)),
+          trace,
+        });
+        return;
+      } catch {
+        // The receipt failed. The desk still needs a finished turn below.
+      }
+    }
     queue.push({ type: "error", message: "The desk could not finish that reply." });
   }
 }
