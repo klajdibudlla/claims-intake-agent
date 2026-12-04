@@ -6,6 +6,7 @@ import { analyzeTranscript } from "./intake";
 import { assistantText, chatComplete, chatCompleteStream, llmConfigured, llmModel, type ChatCompletion } from "./llm";
 import { getPolicy, policies } from "./policies";
 import { emitTrace } from "./prism";
+import { safetyTraceFields } from "./safety-types";
 import { decideRoute } from "./routing";
 import type { StreamEvent } from "./stream-events";
 import { doneLabel, outcomeForStep, presentSteps, runningDetail, runningLabel, stepsForCard, type PublicStep } from "./tool-status";
@@ -21,7 +22,7 @@ const HARD_RULES = `Hard rules:
 - Quote clause ids and clause sentences only from tool results. Do not invent policy language.`;
 
 function systemPrompt(policy: Policy): string {
-  return `You are the Northline Mutual claims intake agent. You take a first notice of loss for the signed-in homeowner and then explain what happens next, in plain language.
+  return `You are the Covey claims intake agent. You take a first notice of loss for the signed-in homeowner and then explain what happens next, in plain language.
 
 Authenticated policy: ${policy.policyNumber}
 Named insured: ${policy.namedInsured}
@@ -360,7 +361,9 @@ async function traceTurn(input: {
   toolCalls: ToolContext["steps"];
   replySource: string;
   aborted?: boolean;
+  safety?: TurnInput["safety"];
 }) {
+  const safety = input.safety ? safetyTraceFields(input.safety.scenarioId) : undefined;
   await emitTrace({
     model: input.model,
     inputMessages: input.messages.map((message) => ({ role: message.role, content: message.content })),
@@ -371,7 +374,11 @@ async function traceTurn(input: {
     completionTokens: input.completionTokens,
     totalTokens: input.totalTokens,
     toolCalls: input.toolCalls,
-    extra: input.aborted ? { reply_source: input.replySource, aborted: true } : { reply_source: input.replySource },
+    extra: {
+      reply_source: input.replySource,
+      ...(input.aborted ? { aborted: true } : {}),
+      ...(safety ?? {}),
+    },
   });
 }
 
@@ -411,6 +418,7 @@ export async function runClaimsTurn(input: TurnInput): Promise<TurnResult & { st
     totalTokens,
     toolCalls: ctx.steps,
     replySource: composed.replySource,
+    safety: input.safety,
   });
   return { reply: composed.reply, claim: composed.claim, steps: stepsForCard(presentSteps(ctx.steps)) };
 }
@@ -505,6 +513,7 @@ async function produceClaimsStream(input: TurnInput, signal: AbortSignal | undef
       toolCalls: ctx.steps,
       replySource,
       aborted,
+      safety: input.safety,
     });
   };
 

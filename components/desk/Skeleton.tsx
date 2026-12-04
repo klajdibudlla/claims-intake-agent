@@ -2,7 +2,7 @@ export function DeskSkeleton() {
   return (
     <div className="flex h-dvh" aria-busy="true">
       <p className="sr-only">Opening the desk</p>
-      <div className="hidden w-[272px] shrink-0 flex-col gap-3 border-r border-white/10 bg-sidebar p-4 lg:flex">
+      <div className="glass-rail hidden w-[272px] shrink-0 flex-col gap-3 p-4 lg:flex">
         <div className="h-8 w-32 animate-pulse rounded-lg bg-white/5" />
         <div className="mt-2 h-11 animate-pulse rounded-xl bg-white/5" />
         <div className="mt-6 h-12 animate-pulse rounded-xl bg-white/5" />

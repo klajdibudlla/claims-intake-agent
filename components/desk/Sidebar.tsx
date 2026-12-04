@@ -38,12 +38,12 @@ export function Sidebar({
       ) : null}
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-[272px] flex-col border-r border-white/10 bg-sidebar transition-transform duration-200 lg:static lg:translate-x-0",
+          "glass-rail fixed inset-y-0 left-0 z-40 flex w-[272px] flex-col transition-transform duration-200 lg:static lg:translate-x-0",
           open ? "translate-x-0" : "-translate-x-full",
         )}
       >
         <div className="px-3 pb-2 pt-4">
-          <Link href="/" className="inline-flex rounded-lg" aria-label="Northline home">
+          <Link href="/" className="inline-flex rounded-lg" aria-label="Covey home">
             <Brand />
           </Link>
           <Button className="mt-4 w-full justify-start" variant="outline" onClick={onNew} disabled={pending}>
@@ -82,7 +82,7 @@ export function Sidebar({
           )}
         </div>
         <div className="border-t border-white/10 p-3 pb-4">
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3">
+          <div className="glass-inset rounded-2xl p-3">
             <p className="text-sm text-ink">{profile.namedInsured}</p>
             <p className="font-mono text-[12px] text-muted">{profile.policyNumber}</p>
             <p className="mt-2 text-[12px] leading-5 text-muted">{profile.premisesAddress}</p>
@@ -96,7 +96,13 @@ export function Sidebar({
               </span>
             </p>
           </div>
-          <div className="mt-2 grid grid-cols-2 gap-1">
+          <Link
+            href="/arena"
+            className="mt-2 block rounded-lg px-2 py-1.5 text-center text-[13px] text-muted hover:bg-white/5 hover:text-ink"
+          >
+            Safety tests
+          </Link>
+          <div className="mt-1 grid grid-cols-2 gap-1">
             <Link
               href="/adjuster"
               className="rounded-lg px-2 py-1.5 text-center text-[13px] text-muted hover:bg-white/5 hover:text-ink"

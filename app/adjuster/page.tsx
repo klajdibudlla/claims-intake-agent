@@ -11,13 +11,16 @@ export default function AdjusterPage() {
   const claims = listClaims();
   return (
     <div className="flex min-h-dvh flex-col md:h-dvh md:flex-row md:overflow-hidden">
-      <aside className="flex items-center justify-between border-b border-white/10 bg-sidebar px-4 py-3 md:h-full md:w-[240px] md:flex-col md:items-stretch md:justify-start md:border-b-0 md:border-r md:px-4 md:py-4">
-        <Link href="/" className="w-fit rounded-lg" aria-label="Northline home">
+      <aside className="glass-rail flex items-center justify-between px-4 py-3 md:h-full md:w-[240px] md:flex-col md:items-stretch md:justify-start md:px-4 md:py-4">
+        <Link href="/" className="w-fit rounded-lg" aria-label="Covey home">
           <Brand />
         </Link>
         <nav className="flex gap-1 text-sm md:mt-6 md:grid" aria-label="Desk">
           <Link href="/" className="rounded-lg px-3 py-2 text-muted hover:bg-white/5 hover:text-ink">
             Report a loss
+          </Link>
+          <Link href="/arena" className="rounded-lg px-3 py-2 text-muted hover:bg-white/5 hover:text-ink">
+            Safety tests
           </Link>
           <Link href="/adjuster" className="rounded-lg bg-white/[0.06] px-3 py-2 text-ink" aria-current="page">
             Adjuster desk
@@ -41,11 +44,11 @@ export default function AdjusterPage() {
           </Link>
         </header>
         <div className="px-5 py-5 sm:px-6">
-          <p className="mb-4 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm leading-6 text-muted">
+          <p className="glass-inset mb-4 rounded-2xl px-4 py-3 text-sm leading-6 text-muted">
             Demo view with no adjuster login. Claims live in memory on this server instance, with a copy under /tmp
             when the disk allows it. A cold start keeps the seeded hail file and drops files from other instances.
           </p>
-          <div className="overflow-x-auto rounded-2xl border border-white/10">
+          <div className="glass overflow-x-auto rounded-2xl">
             <table className="w-full min-w-[760px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-white/10 text-[11px] uppercase tracking-[0.12em] text-muted">

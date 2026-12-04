@@ -394,7 +394,7 @@ function LiveVoice({
     <div className="flex items-center gap-3 px-3 py-3 sm:px-4" role="status" aria-live="polite">
       <span
         className={cn(
-          "grid size-10 shrink-0 place-items-center rounded-full bg-white/[0.04] text-accent",
+          "glass-inset grid size-10 shrink-0 place-items-center rounded-full text-accent",
           phase === "listening" && "mic-pulse",
           phase === "speaking" && "mic-pulse-speak text-emerald-200",
           phase === "connecting" && "mic-pulse",
@@ -433,7 +433,7 @@ function LiveVoice({
   const button = (
     <span className="relative inline-flex items-center">
       {error && !live ? (
-        <span className="absolute bottom-full left-0 z-10 mb-2 w-max max-w-[240px] rounded-xl border border-white/10 bg-[#1c1c22] px-2.5 py-1.5 text-[12px] text-rose-200 shadow-lg">
+        <span className="glass absolute bottom-full left-0 z-10 mb-2 w-max max-w-[240px] rounded-xl px-2.5 py-1.5 text-[12px] text-rose-200">
           {error}
         </span>
       ) : null}

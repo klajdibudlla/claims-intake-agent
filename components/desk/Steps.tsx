@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BadgeCheck, Check, ChevronDown, FilePlus, FileText, Search, Shield, Signpost, X } from "lucide-react";
 import type { ToolStatus, ToolTrace } from "./model";
+import { ShimmerText } from "./ShimmerText";
 import { cn } from "../ui/cn";
 
 const ICONS = {
@@ -73,7 +74,7 @@ export function StepsCard({ steps, settled }: { steps: ToolTrace[]; settled: boo
     return (
       <button
         type="button"
-        className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-left text-[13px] text-zinc-200 hover:bg-white/[0.05]"
+        className="glass flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-[13px] text-zinc-200"
         aria-expanded={false}
         onClick={() => setOpen(true)}
       >
@@ -92,7 +93,7 @@ export function StepsCard({ steps, settled }: { steps: ToolTrace[]; settled: boo
   }
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.03]">
+    <div className="glass overflow-hidden rounded-2xl">
       <div className="flex items-center justify-between gap-3 border-b border-white/10 px-3 py-2">
         <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">How I handled this</p>
         {!running && settled ? (
@@ -122,7 +123,9 @@ export function StepsCard({ steps, settled }: { steps: ToolTrace[]; settled: boo
                 <Icon className="size-4" />
               </span>
               <span className="min-w-0 flex-1">
-                <span className={cn("block text-[13px] text-ink", active && "step-shimmer")}>{step.label}</span>
+                <span className="block text-[13px] text-ink">
+                  {active ? <ShimmerText>{step.label}</ShimmerText> : step.label}
+                </span>
                 {step.detail ? <span className="mt-0.5 block text-[12px] leading-5 text-muted">{step.detail}</span> : null}
                 <details className="mt-1">
                   <summary className="cursor-pointer text-[11px] text-faint hover:text-muted">Details</summary>

@@ -121,6 +121,8 @@ export type TurnInput = {
   sessionId: string;
   policyNumber: string;
   attachments?: Attachment[];
+  /** Set on Safety Test Arena turns. PRISM metadata gets mode and scenario_id. */
+  safety?: { scenarioId: string };
 };
 
 export type TurnResult = {

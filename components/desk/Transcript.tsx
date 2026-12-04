@@ -1,27 +1,32 @@
 "use client";
 
 import { useState } from "react";
-import { Check, ChevronRight, Copy, Loader2, RotateCcw } from "lucide-react";
+import { Check, ChevronRight, Copy, RotateCcw } from "lucide-react";
+import { Mark } from "../Brand";
 import { MarkdownMessage } from "./Markdown";
+import { ShimmerText } from "./ShimmerText";
 import { StepsCard } from "./Steps";
 import { ClaimCard } from "./ClaimPanel";
 import { STARTERS, firstName, type ChatTurn, type Profile } from "./model";
 
-function Thinking({ label }: { label: string }) {
+function withEllipsis(label: string): string {
+  const trimmed = label.trim().replace(/\.\.\.$/, "…");
+  if (/[…!?.]$/.test(trimmed)) return trimmed;
+  return `${trimmed}…`;
+}
+
+function thinkingCopy(turn: ChatTurn): string {
+  const running = [...(turn.tools ?? [])].reverse().find((tool) => tool.status === "running");
+  if (running?.label) return withEllipsis(running.label);
+  if (turn.tools?.length) return "Writing the reply…";
+  return "Thinking…";
+}
+
+function ThinkingLine({ label }: { label: string }) {
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-3 py-3" role="status">
-      <span className="grid size-8 place-items-center rounded-lg bg-white/[0.04] text-accent">
-        <Loader2 className="size-4 animate-spin" />
-      </span>
-      <span>
-        <span className="block text-sm text-ink">{label}</span>
-        <span className="mt-1 flex items-center gap-1" aria-hidden="true">
-          <span className="typing-dot size-1.5 rounded-full bg-accent" />
-          <span className="typing-dot size-1.5 rounded-full bg-accent" />
-          <span className="typing-dot size-1.5 rounded-full bg-accent" />
-        </span>
-      </span>
-    </div>
+    <p className="text-[15px] leading-7" role="status">
+      <ShimmerText>{label}</ShimmerText>
+    </p>
   );
 }
 
@@ -85,7 +90,7 @@ export function Transcript({
               <button
                 key={starter.title}
                 type="button"
-                className="group flex items-center justify-between gap-4 rounded-2xl border border-white/10 bg-white/[0.025] px-4 py-3 text-left transition hover:border-white/20 hover:bg-white/[0.05]"
+                className="glass-inset group flex items-center justify-between gap-4 rounded-2xl px-4 py-3 text-left transition hover:bg-white/[0.05]"
                 onClick={() => onStarter(starter.text)}
               >
                 <span>
@@ -106,7 +111,7 @@ export function Transcript({
       {turns.map((turn, index) =>
         turn.role === "user" ? (
           <article key={`user-${index}`} className="group relative ml-auto max-w-[85%]">
-            <div className="rounded-3xl rounded-br-lg border border-white/10 bg-white/[0.06] px-4 py-2.5">
+            <div className="glass rounded-3xl rounded-br-lg px-4 py-2.5">
               <p className="whitespace-pre-wrap text-[15px] leading-6 text-ink">{turn.content}</p>
               {turn.attachmentName ? (
                 <p className="mt-2 text-[12px] text-muted">Attached name only: {turn.attachmentName}</p>
@@ -118,15 +123,19 @@ export function Transcript({
           </article>
         ) : (
           <article key={`assistant-${index}`} className="group animate-rise flex gap-3" aria-busy={turn.streaming ? true : undefined}>
-            <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.03] text-[10px] tracking-wide text-muted">
-              NL
+            <span className="glass-inset mt-0.5 grid size-7 shrink-0 place-items-center rounded-full">
+              <Mark className="size-4" />
             </span>
             <div className="min-w-0 flex-1 space-y-3">
               {turn.tools?.length ? <StepsCard steps={turn.tools} settled={Boolean(turn.stepsSettled || !turn.streaming)} /> : null}
-              {turn.streaming && !turn.voiceKey && !turn.content && !turn.tools?.some((tool) => tool.status === "running") ? (
-                <Thinking label={turn.tools?.length ? "Writing the reply" : "Thinking"} />
+              {turn.streaming && !turn.content && turn.voiceKey !== "voice-handling" ? (
+                <ThinkingLine label={thinkingCopy(turn)} />
               ) : null}
-              {turn.content ? <MarkdownMessage text={turn.content} streaming={turn.streaming} /> : null}
+              {turn.content ? (
+                <div className={turn.streaming ? "reply-in" : undefined}>
+                  <MarkdownMessage text={turn.content} streaming={turn.streaming} />
+                </div>
+              ) : null}
               {turn.note ? <p className="text-[12px] leading-5 text-muted">{turn.note}</p> : null}
               {turn.stopped ? <p className="text-[12px] text-muted">Stopped</p> : null}
               {turn.failed ? (

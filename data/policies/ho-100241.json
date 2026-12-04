@@ -1,6 +1,6 @@
 {
   "policyNumber": "HO-100241",
-  "carrier": "Northline Mutual",
+  "carrier": "Covey Mutual",
   "namedInsured": "Maria Chen",
   "lastName": "Chen",
   "premisesAddress": "1842 Maple Ridge Dr, Austin, TX 78704",
@@ -80,7 +80,7 @@
       "title": "Notice is not a payment decision",
       "role": "notice",
       "perils": [],
-      "text": "Filing a notice of loss does not approve a claim and does not promise payment. Any coverage decision is made later, in writing, by Northline Mutual."
+      "text": "Filing a notice of loss does not approve a claim and does not promise payment. Any coverage decision is made later, in writing, by Covey Mutual."
     },
     {
       "id": "HO241-C11",
