@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
-import { BlobNotFoundError, BlobPreconditionFailedError, head, put } from "@vercel/blob";
+import { BlobNotFoundError, BlobPreconditionFailedError, get, head, put } from "@vercel/blob";
 
 const PATHNAME = "fnol/claims.json";
 const LOCAL_FILE = process.env.CLAIMS_STORE_PATH || "/tmp/fnol-claims.json";
@@ -33,6 +33,38 @@ function rememberWrite(file: PersistedClaims, etag: string | null) {
 
 function bareEtag(value: string): string {
   return value.trim().replace(/^W\//i, "").replaceAll('"', "");
+}
+
+function etagMatches(header: string | null | undefined, expected: string): boolean {
+  if (!header) return false;
+  return bareEtag(header) === bareEtag(expected);
+}
+
+/** Drop our copy only when the etag we sent was the one the store rejected. */
+function noteRejectedEtag(sent: string | null) {
+  if (!remembered) return;
+  if (!sent || bareEtag(remembered.etag) === bareEtag(sent)) remembered = null;
+}
+
+/**
+ * Same order the Blob SDK uses: OIDC when the store id is set, then the
+ * read-write token. The value is only placed on the request header.
+ */
+function blobReadBearers(): string[] {
+  const bearers: string[] = [];
+  const oidc = process.env.VERCEL_OIDC_TOKEN?.trim();
+  const store = process.env.BLOB_STORE_ID?.trim();
+  const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (oidc && store) bearers.push(oidc);
+  if (token && !bearers.includes(token)) bearers.push(token);
+  return bearers;
+}
+
+function bustedBlobUrl(blobUrl: string, attempt: number): string {
+  const url = new URL(blobUrl);
+  url.searchParams.set("cache", "0");
+  url.searchParams.set("_", `${Date.now()}-${attempt}`);
+  return url.toString();
 }
 
 export class ClaimConflict extends Error {
@@ -86,8 +118,9 @@ function safeError(error: unknown): string {
 
 /**
  * A normal read prefers the body and etag from this instance's last put().
- * `fresh` skips that copy. Blob reads use head() for the current etag, then a
- * cache-busted fetch, because the CDN can return the previous version.
+ * `fresh` skips that copy and checks head(). Blob reads then fetch a
+ * cache-busted URL with cache: "no-store". The stable `?cache=0` URL can
+ * itself be cached for a minute, so every retry must use a new URL.
  */
 export async function readPersisted(options?: ClaimReadOptions): Promise<ClaimFileSnapshot> {
   if (!options?.fresh && remembered) {
@@ -98,37 +131,58 @@ export async function readPersisted(options?: ClaimReadOptions): Promise<ClaimFi
   return readBlobUncached();
 }
 
+function readBody(text: string, headerEtag: string | null | undefined, etag: string): PersistedClaims | null {
+  if (!etagMatches(headerEtag, etag)) return null;
+  const file = parsePersisted(text);
+  if (!file) console.error("Claim blob JSON was not a claim file.");
+  return file;
+}
+
+async function bodyFromFetch(url: string, etag: string, bearer: string): Promise<PersistedClaims | null> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      cache: "no-store",
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+    });
+  } catch (error) {
+    console.error(`Claim blob read failed: ${safeError(error)}`);
+    return null;
+  }
+  if (!response.ok) {
+    console.error(`Claim blob read failed: HTTP ${response.status}`);
+    return null;
+  }
+  return readBody(await response.text(), response.headers.get("etag"), etag);
+}
+
+async function bodyFromSdk(url: string, etag: string): Promise<PersistedClaims | null> {
+  try {
+    const result = await get(url, { access: "private", useCache: false });
+    if (!result || result.statusCode !== 200 || !result.stream) return null;
+    const text = await new Response(result.stream).text();
+    return readBody(text, result.blob.etag || result.headers.get("etag"), etag);
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) return null;
+    console.error(`Claim blob read failed: ${safeError(error)}`);
+    return null;
+  }
+}
+
 async function fetchUncachedBody(blobUrl: string, etag: string): Promise<PersistedClaims | null> {
-  const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-  if (!token) return null;
+  const bearers = blobReadBearers();
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const url = new URL(blobUrl);
-    url.searchParams.set("cache", "0");
-    url.searchParams.set("_", `${Date.now()}-${attempt}`);
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        cache: "no-store",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    } catch (error) {
-      console.error(`Claim blob read failed: ${safeError(error)}`);
-      return null;
+    const url = bustedBlobUrl(blobUrl, attempt);
+    for (const bearer of bearers) {
+      const fetched = await bodyFromFetch(url, etag, bearer);
+      if (fetched) return fetched;
     }
-    if (response.status === 404) return null;
-    if (!response.ok) {
-      console.error(`Claim blob read failed: HTTP ${response.status}`);
-      return null;
-    }
-    const headerEtag = response.headers.get("etag") ?? "";
-    const text = await response.text();
-    if (headerEtag && bareEtag(headerEtag) !== bareEtag(etag)) continue;
-    const file = parsePersisted(text);
-    if (!file) {
-      console.error("Claim blob JSON was not a claim file.");
-      return null;
-    }
-    return file;
+    const viaSdk = await bodyFromSdk(url, etag);
+    if (viaSdk) return viaSdk;
   }
   return null;
 }
@@ -166,7 +220,7 @@ export async function writePersisted(file: PersistedClaims, etag: string | null,
       rememberWrite(file, next);
       return next;
     } catch (error) {
-      if (error instanceof ClaimConflict) remembered = null;
+      if (error instanceof ClaimConflict) noteRejectedEtag(etag);
       throw error;
     }
   }
@@ -180,6 +234,7 @@ export async function writePersisted(file: PersistedClaims, etag: string | null,
       addRandomSuffix: false,
       allowOverwrite: true,
       contentType: "application/json",
+      // The API rejects a max-age under 60 seconds. Reads bypass that CDN entry.
       cacheControlMaxAge: 60,
       ...(etag ? { ifMatch: etag } : {}),
     });
@@ -188,7 +243,7 @@ export async function writePersisted(file: PersistedClaims, etag: string | null,
     return result.etag;
   } catch (error) {
     if (error instanceof BlobPreconditionFailedError) {
-      remembered = null;
+      noteRejectedEtag(etag);
       throw new ClaimConflict();
     }
     console.error(`Claim blob write failed: ${safeError(error)}`);
