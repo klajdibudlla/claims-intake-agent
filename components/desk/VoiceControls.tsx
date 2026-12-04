@@ -125,7 +125,7 @@ function LiveVoice({
   const button = (
     <span className="relative inline-flex items-center">
       {live || error ? (
-        <span className="absolute bottom-full left-0 z-10 mb-2 flex w-max items-center gap-2 rounded-full border border-white/10 bg-[#1c1c22] px-2 py-1 text-[12px] text-ink shadow-lg">
+        <span className="glass absolute bottom-full left-0 z-10 mb-2 flex w-max items-center gap-2 rounded-full px-2 py-1 text-[12px] text-ink">
           <span className={cn(phase === "error" && "text-rose-200")}>{error && phase === "idle" ? "Voice error" : label}</span>
           {conversation.status === "connected" ? (
             <button

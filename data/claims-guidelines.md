@@ -1,4 +1,4 @@
-# Northline Mutual — claims intake guidelines (synthetic)
+# Covey Mutual — claims intake guidelines (synthetic)
 
 These rules bind the claims-intake agent and the server tools. The code in `lib/coverage.ts` and `lib/routing.ts` enforces them. The model may explain a result. It may not overrule it.
 

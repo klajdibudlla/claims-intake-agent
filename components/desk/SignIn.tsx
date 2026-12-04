@@ -27,7 +27,7 @@ export function SignIn({
   return (
     <main className="relative min-h-dvh overflow-x-hidden">
       <header className="flex items-center justify-between px-5 py-5 sm:px-8">
-        <Link href="/" aria-label="Northline home">
+        <Link href="/" aria-label="Covey home">
           <Brand />
         </Link>
         <Link href="/adjuster" className="text-sm text-muted transition hover:text-ink">
@@ -41,7 +41,7 @@ export function SignIn({
             Policy number and last name. The desk can read only that policy.
           </p>
           <form
-            className="mt-8 rounded-3xl border border-white/10 bg-sidebar/80 p-4 shadow-[0_30px_80px_rgba(0,0,0,0.35)] sm:p-5"
+            className="glass mt-8 rounded-3xl p-4 sm:p-5"
             onSubmit={(event) => {
               event.preventDefault();
               onSubmit();

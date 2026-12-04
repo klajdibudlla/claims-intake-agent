@@ -1,4 +1,4 @@
-# Northline Claims Desk
+# Covey Claims Desk
 
 Homeowners first notice of loss (FNOL) for the Agents of Risk hackathon. A person reports a loss in the web chat, or an ElevenLabs voice agent calls the same tools. The server reads one synthetic policy, cites the clauses that apply, opens a claim, and routes it. It never promises payment.
 

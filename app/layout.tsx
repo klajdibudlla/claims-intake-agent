@@ -6,7 +6,7 @@ const sans = Geist({ subsets: ["latin"], display: "swap" });
 const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Northline — claims desk",
+  title: "Covey — claims desk",
   description: "Homeowners first notice of loss for the Agents of Risk hackathon. Synthetic policies only.",
 };
 

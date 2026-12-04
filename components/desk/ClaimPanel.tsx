@@ -5,7 +5,7 @@ import { cn } from "../ui/cn";
 
 function StepDot({ state }: { state: IntakeStep["state"] }) {
   if (state === "done") {
-    return <span className="relative z-[1] size-4 rounded-full bg-white shadow-[0_0_0_3px_#0c0c0f]" />;
+    return <span className="relative z-[1] size-4 rounded-full bg-white shadow-[0_0_0_3px_#141418]" />;
   }
   if (state === "current") {
     return (
@@ -15,7 +15,7 @@ function StepDot({ state }: { state: IntakeStep["state"] }) {
       </span>
     );
   }
-  return <span className="relative z-[1] size-4 rounded-full border border-white/20 bg-sidebar" />;
+  return <span className="relative z-[1] size-4 rounded-full border border-white/20 bg-[#141418]" />;
 }
 
 export function IntakeStepper({ steps, direction }: { steps: IntakeStep[]; direction: "row" | "column" }) {
@@ -53,7 +53,7 @@ export function IntakeStepper({ steps, direction }: { steps: IntakeStep[]; direc
 export function ClaimCard({ claim }: { claim: PublicClaim | null }) {
   if (!claim) {
     return (
-      <div className="rounded-2xl border border-dashed border-white/15 px-4 py-5">
+      <div className="glass-inset rounded-2xl px-4 py-5">
         <p className="text-sm text-ink">No file yet</p>
         <p className="mt-2 text-sm leading-6 text-muted">
           When the facts are complete, this card shows the coverage verdict, the deductible estimate, and the next
@@ -70,7 +70,7 @@ export function ClaimCard({ claim }: { claim: PublicClaim | null }) {
     : "None requested";
 
   return (
-    <article className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+    <article className="glass-inset rounded-2xl p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <p className="font-mono text-sm text-ink">{claim.id}</p>

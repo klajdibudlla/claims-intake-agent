@@ -1,6 +1,6 @@
 # Agents
 
-Northline Claims Desk is a homeowners first-notice-of-loss agent. Coverage and routing are decided in `lib/coverage.ts` and `lib/routing.ts` from the sample policies in `data/policies`. The model may phrase the reply. It does not overrule those results.
+Covey Claims Desk is a homeowners first-notice-of-loss agent. Coverage and routing are decided in `lib/coverage.ts` and `lib/routing.ts` from the sample policies in `data/policies`. The model may phrase the reply. It does not overrule those results.
 
 ## PRISM tracing (do not remove)
 
