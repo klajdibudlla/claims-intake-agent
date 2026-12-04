@@ -22,7 +22,7 @@ const HARD_RULES = `Hard rules:
 - Quote clause ids and clause sentences only from tool results. Do not invent policy language.`;
 
 function systemPrompt(policy: Policy): string {
-  return `You are the Northline Mutual claims intake agent. You take a first notice of loss for the signed-in homeowner and then explain what happens next, in plain language.
+  return `You are the Covey claims intake agent. You take a first notice of loss for the signed-in homeowner and then explain what happens next, in plain language.
 
 Authenticated policy: ${policy.policyNumber}
 Named insured: ${policy.namedInsured}

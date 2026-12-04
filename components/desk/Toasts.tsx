@@ -10,7 +10,7 @@ export function Toasts({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss: 
         <div
           key={toast.id}
           role="status"
-          className="animate-toast pointer-events-auto rounded-2xl border border-white/10 bg-elevated/95 px-3 py-2.5 shadow-[0_16px_50px_rgba(0,0,0,0.4)] backdrop-blur"
+          className="animate-toast glass pointer-events-auto rounded-2xl px-3 py-2.5"
         >
           <div className="flex items-start gap-2">
             <span

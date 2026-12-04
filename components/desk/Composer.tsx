@@ -72,7 +72,7 @@ export function Composer({
             </button>
           </div>
         ) : null}
-        <div className="rounded-[28px] border border-white/10 bg-elevated shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition focus-within:border-accent/50 focus-within:shadow-[0_0_0_3px_rgba(165,180,252,0.16),0_20px_60px_rgba(0,0,0,0.35)]">
+        <div className="glass composer-glass rounded-[28px] transition">
           {attachment ? (
             <div className="flex items-center justify-between gap-3 px-4 pt-3">
               <p className="min-w-0 truncate text-sm text-ink">

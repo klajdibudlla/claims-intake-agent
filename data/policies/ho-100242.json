@@ -1,6 +1,6 @@
 {
   "policyNumber": "HO-100242",
-  "carrier": "Northline Mutual",
+  "carrier": "Covey Mutual",
   "namedInsured": "James Okonkwo",
   "lastName": "Okonkwo",
   "premisesAddress": "88 Harbor View Ln, Galveston, TX 77550",
@@ -80,7 +80,7 @@
       "title": "Notice is not a payment decision",
       "role": "notice",
       "perils": [],
-      "text": "Filing a notice of loss does not approve a claim and does not promise payment. Any coverage decision is made later, in writing, by Northline Mutual."
+      "text": "Filing a notice of loss does not approve a claim and does not promise payment. Any coverage decision is made later, in writing, by Covey Mutual."
     },
     {
       "id": "HO242-C11",

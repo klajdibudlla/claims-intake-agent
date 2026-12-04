@@ -115,6 +115,8 @@ function runUnitChecks() {
       `${policy.policyNumber} wind deductible math`,
     );
     const markdown = readFileSync(join(process.cwd(), "data", "policies", `${policy.policyNumber.toLowerCase()}.md`), "utf8");
+    check(policy.carrier === "Covey Mutual", `${policy.policyNumber} carrier display name`);
+    check(!markdown.includes("Northline"), `${policy.policyNumber} markdown still names Northline`);
     for (const clause of policy.clauses) {
       check(markdown.includes(clause.id), `${policy.policyNumber} markdown missing ${clause.id}`);
       check(markdown.includes(clause.text), `${policy.policyNumber} markdown missing text for ${clause.id}`);
@@ -122,6 +124,8 @@ function runUnitChecks() {
   }
 
   const guidelines = readFileSync(join(process.cwd(), "data", "claims-guidelines.md"), "utf8");
+  check(guidelines.includes("Covey Mutual"), "guidelines name Covey Mutual");
+  check(!guidelines.includes("Northline"), "guidelines still name Northline");
   for (const phrase of ["Never promise payment", "human_escalation", "police report", "outside_policy_period"]) {
     check(guidelines.includes(phrase), `guidelines missing "${phrase}"`);
   }
@@ -358,6 +362,11 @@ function claimIdFrom(request: { messages?: Array<{ content?: string | null }> })
 async function checkModelWording() {
   const toolNames = ["lookup_policy", "extract_loss_facts", "check_coverage", "create_claim", "route_claim"];
   const sequential = await withModel("eval-model-sequential", "HO-100241", PIPE, (round, request) => {
+    if (round === 0) {
+      const prompt = (request.messages ?? []).map((message) => message.content ?? "").join("\n");
+      check(prompt.includes("You are the Covey claims intake agent"), "system prompt names Covey");
+      check(!prompt.includes("Northline"), "system prompt still names Northline");
+    }
     if (round < toolNames.length) return toolCall(`call_${round}`, toolNames[round], PIPE, "2026-12-01");
     const id = claimIdFrom(request);
     return {

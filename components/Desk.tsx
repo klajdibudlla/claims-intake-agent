@@ -160,8 +160,8 @@ export function Desk() {
   }
 
   useEffect(() => {
-    if (phase === "in" && profile) document.title = `${profile.policyNumber} — Northline`;
-    else document.title = "Northline — claims desk";
+    if (phase === "in" && profile) document.title = `${profile.policyNumber} — Covey`;
+    else document.title = "Covey — claims desk";
   }, [phase, profile]);
 
   function invalidateRequest() {
@@ -573,7 +573,7 @@ export function Desk() {
           {showJump ? (
             <button
               type="button"
-              className="absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/15 bg-elevated px-3 py-1.5 text-[13px] text-ink shadow-lg hover:bg-white/10"
+              className="glass absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] text-ink"
               onClick={() => {
                 stickRef.current = true;
                 setShowJump(false);
@@ -608,7 +608,7 @@ export function Desk() {
           )}
         </VoiceControls>
       </section>
-      <aside className="hidden w-[332px] shrink-0 flex-col border-l border-white/10 bg-sidebar xl:flex">
+      <aside className="glass-rail hidden w-[332px] shrink-0 flex-col xl:flex">
         <div className="border-b border-white/10 px-5 py-4">
           <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">Intake</p>
           <div className="mt-3">
