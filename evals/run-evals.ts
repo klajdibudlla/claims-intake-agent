@@ -1,10 +1,11 @@
 import { readFileSync } from "fs";
 import { join } from "path";
-import { runClaimsTurn } from "../lib/agent";
+import { runClaimsTurn, streamClaimsTurn } from "../lib/agent";
 import { secretsMatch } from "../lib/auth";
 import { checkCoverage } from "../lib/coverage";
 import { extractFacts } from "../lib/extract";
 import { replyPromisesPayment, guardReply } from "../lib/guard";
+import { outcomeForStep, runningLabel, stepsForCard } from "../lib/tool-status";
 import { buildChatBody } from "../lib/llm";
 import { buildTraceBody } from "../lib/prism";
 import { getPolicy, policies } from "../lib/policies";
@@ -284,7 +285,7 @@ async function withModel(
   policyNumber: string,
   message: string,
   script: ModelScript,
-): Promise<{ reply: string; claim: Claim | null; rounds: number }> {
+): Promise<{ reply: string; claim: Claim | null; rounds: number; steps: Awaited<ReturnType<typeof runClaimsTurn>>["steps"] }> {
   const previous = {
     force: process.env.EVAL_FORCE_DETERMINISTIC,
     key: process.env.LLM_API_KEY,
@@ -315,7 +316,7 @@ async function withModel(
       policyNumber,
       messages: [{ role: "user", content: message }],
     });
-    return { reply: result.reply, claim: result.claim, rounds };
+    return { reply: result.reply, claim: result.claim, rounds, steps: result.steps };
   } finally {
     if (previous.force === undefined) delete process.env.EVAL_FORCE_DETERMINISTIC;
     else process.env.EVAL_FORCE_DETERMINISTIC = previous.force;
@@ -361,6 +362,14 @@ async function checkModelWording() {
   });
   check(sequential.rounds === 6, `model should answer after five tools, got ${sequential.rounds} rounds`);
   check(sequential.reply.includes("Model desk note"), "wording after the tool calls should be shown");
+  check(
+    sequential.steps.some((step) => step.name === "create_claim" && step.label === "Opened your claim"),
+    "a filing turn labels create_claim in plain language",
+  );
+  check(
+    sequential.steps.some((step) => step.name === "rules_engine" && /agrees with the model/i.test(step.detail)),
+    "a filing turn shows the double-check",
+  );
   check(Boolean(sequential.claim?.id) && sequential.reply.includes(sequential.claim?.id ?? ""), "shown reply should name the filed claim");
   check(sequential.claim?.coverageResult === "covered" && sequential.claim.route === "fast_track", "rules still decide the pipe claim");
   check(!replyPromisesPayment(sequential.reply), "not approved or denied is not a payment promise");
@@ -476,22 +485,250 @@ async function checkModelWording() {
     if (round === 0) return toolCall("call_omit", "create_claim", PIPE, "2026-12-01");
     return { content: "Model omit note: clause HO241-C2 covers the pipe and the file is on the fast track." };
   });
+  const markdowned = await withModel("eval-model-markdown", "HO-100241", PIPE, (round, request) => {
+    if (round === 0) return toolCall("call_md", "create_claim", PIPE, "2026-12-01");
+    const id = claimIdFrom(request);
+    return {
+      content: `**Filed**\n\n- Claim **${id}**\n- Clause **HO241-C2** covers the burst pipe.\n\nThis notice is not approved or denied.`,
+    };
+  });
+  check(markdowned.reply.includes("\n"), "markdown line breaks survive the guard");
+  check(markdowned.reply.includes(`**${markdowned.claim?.id ?? ""}**`), "a bold claim id still counts");
+  check(markdowned.reply.includes("**HO241-C2**"), "a bold clause id still counts");
+
+  const boldExcluded = await withModel("eval-model-bold-excluded", "HO-100241", PIPE, (round, request) => {
+    if (round === 0) return toolCall("call_bold_ex", "create_claim", PIPE, "2026-12-01");
+    const id = claimIdFrom(request);
+    return { content: `Marker bold excluded. I opened ${id} under HO241-C2. The loss is **excluded**.` };
+  });
+  check(!boldExcluded.reply.includes("Marker bold excluded"), "bold excluded on a covered loss falls back");
+
+  const general = await withModel("eval-model-general", "HO-100241", "What does my policy cover?", () => ({
+    content: "Direct coverage answer: HO-100241 includes a sudden pipe burst and wind or hail. I can't promise payment.",
+  }));
+  check(general.reply.includes("Direct coverage answer"), "a general question keeps the model reply");
+  check(!general.reply.toLowerCase().includes("what happened"), "a general question does not use the intake template");
+  check(general.claim === null, "a general question does not open a claim");
+  check(general.steps.length === 0, "a general question has no steps card");
+
+  const lookupOnly = await withModel(
+    "eval-model-lookup-only",
+    "HO-100241",
+    "How does the claims process work?",
+    (round) => {
+      if (round === 0) {
+        return {
+          content: null,
+          tool_calls: [
+            {
+              id: "call_lookup_only",
+              type: "function",
+              function: { name: "lookup_policy", arguments: "{}" },
+            },
+          ],
+        };
+      }
+      return {
+        content: "Process answer: I take the notice, compare it with the clauses, and a person may review. I can't promise payment.",
+      };
+    },
+  );
+  check(lookupOnly.reply.includes("Process answer"), "a lookup-only turn keeps the model reply");
+  check(lookupOnly.steps.length === 0, "a lone lookup does not show the steps card");
+  check(lookupOnly.claim === null, "a lookup-only turn does not open a claim");
+
   check(!omitted.reply.includes("Model omit note"), "a reply that omits the claim id falls back to the rules");
   check(omitted.reply.includes(omitted.claim?.id ?? "CLM-missing"), "the fallback names the filed claim");
 
   const negated = "This notice is not approved or denied. Keep the photos.";
   check(!replyPromisesPayment(negated), "a negated decision is not a payment promise");
+  const marked = "**Filed**\n\n- Claim **CLM-9**\n- Clause **HO241-C2** says hello.";
+  const guardedMark = guardReply(marked);
+  check(guardedMark.includes("\n\n"), "guard keeps the blank line in markdown");
+  check(guardedMark.includes("**CLM-9**"), "guard keeps a bold claim id");
+  check(replyPromisesPayment("Your claim is **approved**."), "bold approval is still an approval");
+  check(!replyPromisesPayment("This notice is not **approved** or denied."), "bold negation is still a negation");
   check(guardReply(negated) === negated, "guard should keep a negated decision");
+
+  const found = outcomeForStep(
+    { tool: "lookup_policy", output: { ok: true, policyNumber: "HO-100241", namedInsured: "Maria Chen" } },
+    [],
+  );
+  check(found.status === "done" && found.label === "Found your policy", "ok true is done in plain language");
+  check(found.detail === "Maria Chen · HO-100241", "policy subtitle names the person and policy");
+  check(runningLabel("lookup_policy") === "Finding your policy", "running label is present tense");
+
+  const refused = outcomeForStep(
+    {
+      tool: "lookup_policy",
+      output: { ok: false, code: "not_on_session", message: "This session can only read the signed-in policy." },
+    },
+    [],
+  );
+  check(refused.status === "refused", "not_on_session is refused");
+  check(refused.detail.includes("signed-in policy"), "refused reason uses the tool message");
+  const mismatch = outcomeForStep(
+    { tool: "lookup_policy", output: { ok: false, code: "name_mismatch", message: "That last name does not match." } },
+    [],
+  );
+  check(mismatch.status === "refused", "name_mismatch is refused");
+
+  const needs = outcomeForStep(
+    { tool: "check_coverage", output: { ok: false, code: "incomplete", missing: "loss_date" } },
+    [],
+  );
+  check(needs.status === "needs_info", "incomplete is needs info");
+  check(/loss date/i.test(needs.detail), "needs info names the missing field");
+  const needsList = outcomeForStep(
+    { tool: "extract_loss_facts", output: { ok: false, code: "incomplete", missing: ["narrative"] } },
+    [],
+  );
+  check(needsList.status === "needs_info" && /narrative/i.test(needsList.detail), "incomplete list names the field");
+
+  const unknown = outcomeForStep(
+    { tool: "nope", output: { ok: false, code: "unknown_tool", message: "Unknown tool nope" } },
+    [],
+  );
+  check(unknown.status === "error", "unknown_tool is an error");
+  const otherError = outcomeForStep(
+    { tool: "lookup_policy", output: { ok: false, code: "not_found", message: "The signed-in policy is not in the sample book." } },
+    [],
+  );
+  check(otherError.status === "error", "other failures are errors");
+
+  const filedSteps = [
+    { tool: "create_claim", output: { ok: true, claim: { id: "CLM-1003", coverageResult: "covered", route: "fast_track" } } },
+    { tool: "route_claim", output: { ok: true, route: "fast_track" } },
+    { tool: "rules_engine", output: { claimId: "CLM-1003", coverageResult: "covered", route: "fast_track", flags: [] } },
+  ];
+  const opened = outcomeForStep(filedSteps[0], filedSteps);
+  check(opened.detail === "Claim CLM-1003", "claim subtitle is the claim id");
+  const routed = outcomeForStep(filedSteps[1], filedSteps);
+  check(routed.detail === "Fast track: quick review", "fast track is humanized");
+  check(routed.label === "Chose the next step", "route label is past tense");
+  const agreed = outcomeForStep(filedSteps[2], filedSteps);
+  check(agreed.label === "Double-checked the decision", "rules engine label is the double-check");
+  check(/agrees with the model/i.test(agreed.detail), "server check says when it agrees");
+  const specialist = outcomeForStep(
+    { tool: "route_claim", output: { ok: true, route: "human_escalation" } },
+    [],
+  );
+  check(specialist.detail === "Talking to a specialist", "human escalation is plain language");
+  const disagreed = outcomeForStep(
+    { tool: "rules_engine", output: { claimId: "CLM-1001", coverageResult: "covered", route: "fast_track" } },
+    [
+      { tool: "create_claim", output: { ok: true, claim: { id: "CLM-9", coverageResult: "excluded", route: "adjuster_review" } } },
+      { tool: "route_claim", output: { ok: true, route: "adjuster_review" } },
+      { tool: "rules_engine", output: { claimId: "CLM-1001", coverageResult: "covered", route: "fast_track" } },
+    ],
+  );
+  check(/does not agree/i.test(disagreed.detail), "server check says when it differs");
+  check(/Adjuster review/i.test(disagreed.detail) && /Fast track/i.test(disagreed.detail), "disagreement humanizes routes");
+  const burst = outcomeForStep(
+    {
+      tool: "extract_loss_facts",
+      output: { ok: true, facts: { peril: "sudden_pipe_burst", lossDate: "2026-12-01" } },
+    },
+    [],
+  );
+  check(burst.detail === "Burst pipe on Dec 1, 2026", "loss subtitle humanizes peril and date");
+  const covered = outcomeForStep(
+    {
+      tool: "check_coverage",
+      output: { ok: true, coverage: { result: "covered", clauses: [{ id: "HO241-C2" }] } },
+    },
+    [],
+  );
+  check(covered.detail === "Covered under clause HO241-C2", "coverage subtitle names the clause");
+  const onlyLookup = stepsForCard([
+    { id: "0:lookup_policy", name: "lookup_policy", label: found.label, detail: found.detail, status: "done", emphasis: "good" },
+  ]);
+  check(onlyLookup.length === 0, "a lone lookup does not earn a steps card");
+  check(stepsForCard([]).length === 0, "no tools means no steps card");
   check(replyPromisesPayment("The claim is not only approved."), "not only approved is still an approval");
   check(!replyPromisesPayment("Neither approved nor denied."), "neither approved nor denied is not a decision");
 
   console.log("units  model wording stays when it follows the tools");
 }
 
+async function checkStreamOrder() {
+  const previous = {
+    force: process.env.EVAL_FORCE_DETERMINISTIC,
+    key: process.env.LLM_API_KEY,
+    base: process.env.LLM_BASE_URL,
+    model: process.env.LLM_MODEL,
+    fetchImpl: globalThis.fetch,
+  };
+  delete process.env.EVAL_FORCE_DETERMINISTIC;
+  process.env.LLM_API_KEY = "eval-placeholder";
+  process.env.LLM_BASE_URL = "https://llm.invalid/v1";
+  process.env.LLM_MODEL = "blockconvey-research";
+  let round = 0;
+  globalThis.fetch = (async () => {
+    const message =
+      round === 0
+        ? {
+            content: null,
+            tool_calls: [
+              {
+                id: "call_stream",
+                type: "function",
+                function: {
+                  name: "create_claim",
+                  arguments: JSON.stringify({ narrative: PIPE, loss_date: "2026-12-01" }),
+                },
+              },
+            ],
+          }
+        : { content: "Stream note: opened the burst pipe file under HO241-C2. Not approved or denied." };
+    round += 1;
+    return new Response(JSON.stringify({ choices: [{ message }], usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const events: string[] = [];
+  const times: number[] = [];
+  const started = Date.now();
+  try {
+    for await (const event of streamClaimsTurn({
+      sessionId: "eval-stream-order",
+      policyNumber: "HO-100241",
+      messages: [{ role: "user", content: PIPE }],
+    })) {
+      if (event.type === "tool") events.push(`${event.status}:${event.name}`);
+      else events.push(event.type);
+      times.push(Date.now() - started);
+    }
+  } finally {
+    if (previous.force === undefined) delete process.env.EVAL_FORCE_DETERMINISTIC;
+    else process.env.EVAL_FORCE_DETERMINISTIC = previous.force;
+    if (previous.key === undefined) delete process.env.LLM_API_KEY;
+    else process.env.LLM_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.LLM_BASE_URL;
+    else process.env.LLM_BASE_URL = previous.base;
+    if (previous.model === undefined) delete process.env.LLM_MODEL;
+    else process.env.LLM_MODEL = previous.model;
+    globalThis.fetch = previous.fetchImpl;
+  }
+  const running = events.indexOf("running:create_claim");
+  const finished = events.indexOf("done:create_claim");
+  const checking = events.indexOf("running:rules_engine");
+  const checked = events.indexOf("done:rules_engine");
+  const reply = events.indexOf("delta");
+  check(running >= 0 && finished > running, "a tool start event arrives before its finish");
+  check(times[finished] - times[running] >= 40, "tool start and finish are not emitted in one burst");
+  check(checking > finished && checked > checking, "the double-check starts and finishes on a filing turn");
+  check(reply > checked, "the reply streams after the steps finish");
+  check(!events.includes("running:lookup_policy"), "held lookups are not required for this filing");
+  console.log("units  stream order");
+}
+
 async function main() {
   console.log(process.env.EVAL_BASE_URL ? `evals against ${process.env.EVAL_BASE_URL}` : "evals in-process");
   runUnitChecks();
   await checkModelWording();
+  await checkStreamOrder();
   await runScenarios();
   if (failures.length) {
     console.error(`\n${failures.length} failed`);
