@@ -131,7 +131,9 @@ export function Transcript({
                 <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-accent">Adjuster</p>
               ) : null}
               {turn.tools?.length ? <StepsCard steps={turn.tools} settled={Boolean(turn.stepsSettled || !turn.streaming)} /> : null}
-              {turn.streaming && !turn.content ? <ThinkingLine label={thinkingCopy(turn)} /> : null}
+              {turn.streaming && !turn.content && turn.voiceKey !== "voice-handling" ? (
+                <ThinkingLine label={thinkingCopy(turn)} />
+              ) : null}
               {turn.content ? (
                 turn.kind === "adjuster" ? (
                   <p className="whitespace-pre-wrap text-[15px] leading-7 text-zinc-100">{turn.content}</p>

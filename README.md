@@ -73,6 +73,7 @@ npm run build
 | `LLM_TIMEOUT_MS` | Per-request timeout. Default `120000`. |
 | `ELEVENLABS_TOOL_SECRET` | Shared secret for `/api/tools/*`. Header: `x-elevenlabs-tool-secret`. |
 | `NEXT_PUBLIC_ELEVENLABS_AGENT_ID` | Public conversational agent id for the voice button. Empty disables it. Not an API key. |
+| `ELEVENLABS_API_KEY` | Optional. Server-only. `scripts/configure-voice-agent.ts --apply` uses it. Never a `NEXT_PUBLIC_` name. |
 | `PRISMTRACE_API_KEY` | Sent only as `X-PRISMtrace-Key`. Empty disables tracing. |
 | `PRISMTRACE_PROJECT_ID` | Default `aea99a94-9ca7-45c5-9b70-6738cdd741c3`. |
 | `PRISMTRACE_HOST` | Default `https://api.prism.blockconvey.com`. |
@@ -161,7 +162,50 @@ A match returns `holder_token` and a short summary. It does not return clause te
 
 Call them in this order: lookup, extract, check coverage, create claim, route. The create and route tools recompute the decision. A route the model asks for is ignored when it would break a hard rule. If the secret is unset, the routes answer 503. A wrong secret answers 401.
 
-Give the voice agent one `session_id` for the whole call and pass it on every tool. That is the PRISM session.
+Give the voice agent one `session_id` for the whole call and pass it on every tool. That is the PRISM session. Tool traces from `/api/tools/*` use `channel=voice` and still send `output_message` as a string.
+
+## Voice desk
+
+The mic starts a public ElevenLabs conversation (`NEXT_PUBLIC_ELEVENLABS_AGENT_ID`). The agent keeps calling the webhook tools above. The browser does not run those tools, so a second path has to carry each result onto the claim rail.
+
+1. Before the call, the desk asks `POST /api/voice/session` for a short-lived signed token bound to the signed-in policy and the web `session_id`.
+2. `startSession` sends `session_id` and `voice_session_token` as dynamic variables (and `userId` as the same session id). If the agent rejects an unknown variable, the client starts once more without them.
+3. The browser listens to `onAgentToolRequest` and `onAgentToolResponse`. When the agent emits `agent_tool_response_full_payload`, `full_tool_result` is the webhook JSON. That echo is what updates the steps card, the claim rail, and the session list on Vercel, where the webhook and the browser are different instances. `holder_token` is not shown.
+4. The webhook also writes a redacted copy onto an in-memory session log (mirrored under `/tmp` for that instance). The browser polls `GET /api/voice/events` and opens a short SSE stream. This backup works on one Node process. It does not cross serverless instances, which is why the client event is the path that matters in production.
+
+Transcript lines are normal chat messages. Assistant lines render as markdown. While the call is up, the composer collapses to Listening / Speaking / Mute / End. It returns to the text composer when the call ends, and leaves `Voice call · 3m 12s · Claim CLM-1004 opened`.
+
+The call ends itself when any of these happen:
+
+- `route_claim` succeeds, the agent speaks the closing summary (or 12 seconds pass), then the client hangs up.
+- The agent calls the `end_call` system tool. The SDK closes the socket, and the client writes the same summary.
+- The caller says goodbye. The client waits for the agent's farewell, then hangs up.
+- The socket errors or drops. The composer returns, and the summary notes the disconnect when the call had already connected.
+
+`ELEVENLABS_API_KEY` was not in this environment, so the hosted agent was not changed. In the ElevenLabs agent, add this once:
+
+1. **Client events** (`conversation_config.conversation.client_events`). Keep the events you already send (`audio`, `interruption`, `user_transcript`, `agent_response`, `agent_response_correction`) and add `agent_tool_request`, `agent_tool_response`, and `agent_tool_response_full_payload`. Setting the list replaces the default, so do not drop `audio` or the transcripts.
+2. **System tool** `end_call` under `conversation_config.agent.prompt.built_in_tools`:
+
+```json
+{
+  "type": "system",
+  "name": "end_call",
+  "description": "End the call after route_claim and a short closing summary, or when the caller says goodbye.",
+  "params": { "system_tool_type": "end_call" }
+}
+```
+
+3. **Dynamic variables.** Placeholders `session_id` = `desk-session` and `voice_session_token` = `desk-token`. On each of the five webhook tools, add body properties that are filled from those variables (a property uses `dynamic_variable` and no description):
+
+```json
+"session_id": { "type": "string", "dynamic_variable": "session_id" },
+"voice_session_token": { "type": "string", "dynamic_variable": "voice_session_token" }
+```
+
+4. **Prompt.** Add: "session_id and voice_session_token are the signed-in web session. Pass both on every tool call with holder_token. After route_claim succeeds, speak a short closing summary with the claim id, the coverage reading, and the next step, then call end_call. If the caller says goodbye, call end_call. Never promise payment."
+
+`npx tsx scripts/configure-voice-agent.ts` prints that plan. `npx tsx scripts/configure-voice-agent.ts --apply` sends it when `ELEVENLABS_API_KEY` and `NEXT_PUBLIC_ELEVENLABS_AGENT_ID` are set. The key stays server-side.
 
 ## PRISM
 

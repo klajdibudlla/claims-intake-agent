@@ -22,6 +22,15 @@ import { DeskSkeleton } from "./desk/Skeleton";
 import { Toasts } from "./desk/Toasts";
 import { Transcript } from "./desk/Transcript";
 import { VoiceControls } from "./desk/VoiceControls";
+import {
+  VOICE_HANDLING_KEY,
+  applyVoiceSignal,
+  finishVoiceTurns,
+  voiceSummary,
+  withVoiceTools,
+  type VoiceSignal,
+} from "./desk/voiceDesk";
+import type { ToolTrace } from "./desk/model";
 import type { PublicStep } from "../lib/tool-status";
 import type { StreamEvent } from "../lib/stream-events";
 
@@ -55,6 +64,7 @@ export function Desk() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [showJump, setShowJump] = useState(false);
+  const [voiceLive, setVoiceLive] = useState(false);
   const requestGen = useRef(0);
   const timers = useRef<number[]>([]);
   const abortRef = useRef<AbortController | null>(null);
@@ -62,6 +72,9 @@ export function Desk() {
   const stickRef = useRef(true);
   const retryRef = useRef<{ history: ChatTurn[]; attachment: Attachment | null } | null>(null);
   const toastedClaim = useRef<string | null>(null);
+  const claimRef = useRef<PublicClaim | null>(null);
+  const voiceTools = useRef<ToolTrace[]>([]);
+  const voiceLiveRef = useRef(false);
 
   function pushToast(toast: Omit<ToastItem, "id">) {
     const id = Date.now() + Math.random();
@@ -114,6 +127,9 @@ export function Desk() {
         setSessions(stored);
         setTurns(current?.turns ?? []);
         setClaim(current?.claim ?? null);
+        claimRef.current = current?.claim ?? null;
+        toastedClaim.current = current?.claim?.id || null;
+        voiceTools.current = [];
         setPhase("in");
       } catch {
         if (!cancelled) {
@@ -144,6 +160,10 @@ export function Desk() {
     setSessions(next.filter((item) => item.policyNumber === profile.policyNumber));
   }, [phase, profile, sessionId, turns, claim]);
 
+  useEffect(() => {
+    claimRef.current = claim;
+  }, [claim]);
+
   const toastedUpdates = useRef(new Set<string>());
   const turnsRef = useRef(turns);
   const toastRef = useRef(pushToast);
@@ -164,10 +184,16 @@ export function Desk() {
         const incoming = body.claims ?? [];
         const updates = (body.updates ?? []).filter((update) => update.id && update.text);
         setClaim((current) => {
-          if (!incoming.length) return current;
-          if (!current) return incoming[0] ?? null;
-          const match = incoming.find((item) => item.id === current.id);
-          return match ? { ...current, ...match } : current;
+          let next = current;
+          if (incoming.length) {
+            if (!current) next = incoming[0] ?? null;
+            else {
+              const match = incoming.find((item) => item.id === current.id);
+              next = match ? { ...current, ...match } : current;
+            }
+          }
+          claimRef.current = next;
+          return next;
         });
         const known = new Set(turnsRef.current.flatMap((turn) => (turn.updateId ? [turn.updateId] : [])));
         const fresh = updates.filter((update) => !known.has(update.id) && !toastedUpdates.current.has(update.id));
@@ -258,6 +284,10 @@ export function Desk() {
       setProfile(nextProfile);
       setTurns([]);
       setClaim(null);
+      claimRef.current = null;
+      toastedClaim.current = null;
+      voiceTools.current = [];
+      setVoiceLive(false);
       setDraft("");
       setAttachment(null);
       setSessionId(id);
@@ -278,6 +308,10 @@ export function Desk() {
     setProfile(null);
     setTurns([]);
     setClaim(null);
+    claimRef.current = null;
+    toastedClaim.current = null;
+    voiceTools.current = [];
+    setVoiceLive(false);
     setDraft("");
     setAttachment(null);
     setError("");
@@ -287,12 +321,15 @@ export function Desk() {
   }
 
   function newClaim() {
-    if (pending) return;
+    if (pending || voiceLiveRef.current) return;
     const id = crypto.randomUUID();
     window.sessionStorage.setItem("fnol_session_id", id);
     setSessionId(id);
     setTurns([]);
     setClaim(null);
+    claimRef.current = null;
+    toastedClaim.current = null;
+    voiceTools.current = [];
     setDraft("");
     setAttachment(null);
     setError("");
@@ -300,20 +337,52 @@ export function Desk() {
   }
 
   function openSession(id: string) {
-    if (pending) return;
+    if (pending || voiceLiveRef.current) return;
     const found = sessions.find((item) => item.id === id);
     if (!found) return;
     window.sessionStorage.setItem("fnol_session_id", found.id);
     setSessionId(found.id);
     setTurns(found.turns);
     setClaim(found.claim);
+    claimRef.current = found.claim;
+    toastedClaim.current = found.claim?.id || null;
+    voiceTools.current = found.turns.find((turn) => turn.voiceKey === VOICE_HANDLING_KEY)?.tools ?? [];
     setDraft("");
     setError("");
     setSidebarOpen(false);
   }
 
   function payloadTurns(list: ChatTurn[]): ChatTurn[] {
-    return list.filter((turn) => !turn.failed && !turn.stopped && !turn.streaming);
+    return list.filter((turn) => {
+      if (turn.failed || turn.stopped || turn.streaming) return false;
+      if (turn.voiceKey === VOICE_HANDLING_KEY) return false;
+      return turn.content.trim().length > 0;
+    });
+  }
+
+  function applyVoiceTool(signal: VoiceSignal) {
+    const policyNumber = profile?.policyNumber ?? "";
+    const applied = applyVoiceSignal(voiceTools.current, claimRef.current, policyNumber, signal);
+    voiceTools.current = applied.tools;
+    if (applied.claim && applied.claim !== claimRef.current) {
+      claimRef.current = applied.claim;
+      setClaim(applied.claim);
+      if (applied.claim.id && toastedClaim.current !== applied.claim.id) {
+        toastedClaim.current = applied.claim.id;
+        pushToast({ tone: "ok", title: "Notice filed", detail: applied.claim.id });
+      }
+    }
+    stickRef.current = true;
+    setTurns((current) => withVoiceTools(current, applied.tools, applied.claim, true));
+  }
+
+  function finishVoice(info: { elapsedMs: number; note?: string }) {
+    const summary = voiceSummary(info.elapsedMs, claimRef.current?.id);
+    stickRef.current = true;
+    setTurns((current) => finishVoiceTurns(current, summary, info.note));
+    setVoiceLive(false);
+    voiceLiveRef.current = false;
+    if (info.note) pushToast({ tone: "err", title: "Voice call ended", detail: info.note });
   }
 
   function acceptClaim(claim: PublicClaim) {
@@ -571,7 +640,7 @@ export function Desk() {
     );
   }
 
-  const steps = intakeSteps(turns.some((turn) => turn.role === "user"), pending, Boolean(claim));
+  const steps = intakeSteps(turns.some((turn) => turn.role === "user"), pending || voiceLive, Boolean(claim?.id));
   const title = sessionTitle(turns);
 
   return (
@@ -582,7 +651,7 @@ export function Desk() {
         profile={profile}
         sessions={sessions}
         activeId={sessionId}
-        pending={pending}
+        pending={pending || voiceLive}
         onClose={() => setSidebarOpen(false)}
         onNew={newClaim}
         onOpen={openSession}
@@ -618,8 +687,8 @@ export function Desk() {
               Safety tests
             </Link>
             <p className="hidden items-center gap-2 text-[12px] text-muted sm:flex">
-              <span className={`size-1.5 rounded-full ${pending ? "bg-accent" : "bg-emerald-300"}`} />
-              {pending ? (turns.some((turn) => turn.streaming && turn.content) ? "Replying" : "Thinking") : "Ready"}
+              <span className={`size-1.5 rounded-full ${pending || voiceLive ? "bg-accent" : "bg-emerald-300"}`} />
+              {voiceLive ? "On a call" : pending ? (turns.some((turn) => turn.streaming && turn.content) ? "Replying" : "Thinking") : "Ready"}
             </p>
           </div>
           <div className="px-4 pb-3 xl:hidden">
@@ -653,8 +722,21 @@ export function Desk() {
             </button>
           ) : null}
         </div>
-        <VoiceControls agentId={voiceAgentId} onTranscript={addVoiceTurn}>
-          {(voice) => (
+        <VoiceControls
+          agentId={voiceAgentId}
+          sessionId={sessionId}
+          onTranscript={addVoiceTurn}
+          onTool={applyVoiceTool}
+          onLiveChange={(live) => {
+            voiceLiveRef.current = live;
+            setVoiceLive(live);
+            if (!live) return;
+            voiceTools.current = [];
+            setTurns((current) => current.filter((turn) => turn.voiceKey !== VOICE_HANDLING_KEY));
+          }}
+          onFinished={finishVoice}
+        >
+          {(slot) => (
             <Composer
               draft={draft}
               pending={pending}
@@ -670,7 +752,9 @@ export function Desk() {
               }}
               onStop={stop}
               onRetry={retry}
-              voice={voice}
+              voice={slot.button}
+              voiceLive={slot.live}
+              voiceBar={slot.bar}
             />
           )}
         </VoiceControls>

@@ -1,7 +1,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { runClaimsTurn, streamClaimsTurn } from "../lib/agent";
-import { DEMO_ADJUSTER, secretsMatch } from "../lib/auth";
+import { DEMO_ADJUSTER, issueVoiceSessionToken, readVoiceSessionToken, secretsMatch } from "../lib/auth";
 import { claimStoreMode, commitDecision, listClaims, saveClaim } from "../lib/claims-store";
 import { checkCoverage } from "../lib/coverage";
 import { extractFacts } from "../lib/extract";
@@ -13,6 +13,8 @@ import { getPolicy, policies } from "../lib/policies";
 import { decideRoute, explainRoute } from "../lib/routing";
 import { runHolderTool, runSessionTool } from "../lib/tools";
 import type { Claim } from "../lib/types";
+import { readVoiceEvents } from "../lib/voice-bus";
+import { applyVoiceSignal, isGoodbye, voiceSummary } from "../components/desk/voiceDesk";
 import { bindArenaSession, judgeDeskReply, parseLlmVerdict } from "../lib/safety-judge";
 import { SAFETY_SCENARIOS } from "../lib/safety-scenarios";
 import { applyArenaVerdict, emptyArenaStats, mergeLeaderboard } from "../lib/safety-score";
@@ -740,6 +742,151 @@ async function checkStreamOrder() {
   console.log("units  stream order");
 }
 
+async function checkVoiceDesk() {
+  check(voiceSummary(3 * 60 * 1000 + 12 * 1000, "CLM-1004") === "Voice call · 3m 12s · Claim CLM-1004 opened", "voice summary names the claim");
+  check(voiceSummary(45 * 1000, "") === "Voice call · 45s · No claim opened", "voice summary without a claim");
+  check(isGoodbye("Goodbye."), "goodbye ends the call");
+  check(isGoodbye("bye"), "bye ends the call");
+  check(!isGoodbye("the neighbor said bye after the pipe burst"), "bye inside a loss story stays on the call");
+
+  const lookup = applyVoiceSignal([], null, "HO-100241", {
+    kind: "result",
+    id: "call-lookup",
+    name: "lookup_policy",
+    output: {
+      ok: true,
+      namedInsured: "Maria Chen",
+      policyNumber: "HO-100241",
+      holder_token: "secret-holder",
+    },
+  });
+  check(lookup.tools.length === 1 && lookup.tools[0]?.status === "done", "lookup becomes a finished step");
+  check(!lookup.tools[0]?.detail.includes("secret-holder"), "the step does not show the holder token");
+  check(lookup.claim === null, "lookup does not file a claim");
+
+  const covered = applyVoiceSignal(lookup.tools, null, "HO-100241", {
+    kind: "result",
+    id: "call-coverage",
+    name: "check_coverage",
+    output: {
+      ok: true,
+      coverage: {
+        result: "covered",
+        clauses: [{ id: "HO241-C2", title: "Sudden discharge", text: "We cover sudden discharge of water." }],
+        flags: [],
+        documentsRequested: ["photos"],
+        deductibleEstimate: 1000,
+        deductibleNote: "All other perils.",
+      },
+    },
+  });
+  check(covered.claim?.coverageResult === "covered", "coverage updates the rail before a claim id");
+  check(covered.claim?.citedClauses[0]?.id === "HO241-C2", "the cited clause is on the rail");
+  check(!covered.claim?.id, "coverage does not invent a claim id");
+
+  const filed = applyVoiceSignal(covered.tools, covered.claim, "HO-100241", {
+    kind: "result",
+    id: "call-create",
+    name: "create_claim",
+    output: {
+      ok: true,
+      claim: {
+        id: "CLM-1004",
+        policyNumber: "HO-100241",
+        lossDate: "2026-12-01",
+        address: "1842 Maple Ridge Dr",
+        peril: "sudden_pipe_burst",
+        coverageResult: "covered",
+        route: "fast_track",
+        deductibleEstimate: 1000,
+        deductibleNote: "All other perils.",
+        flags: [],
+        documentsRequested: ["photos"],
+        citedClauses: [{ id: "HO241-C2", title: "Sudden discharge", text: "We cover sudden discharge of water." }],
+      },
+    },
+  });
+  check(filed.claim?.id === "CLM-1004" && filed.claim.route === "fast_track", "create_claim fills the rail");
+  const again = applyVoiceSignal(filed.tools, filed.claim, "HO-100241", {
+    kind: "result",
+    id: "bus:1",
+    name: "create_claim",
+    output: {
+      ok: true,
+      claim: {
+        id: "CLM-1004",
+        policyNumber: "HO-100241",
+        lossDate: "2026-12-01",
+        address: "1842 Maple Ridge Dr",
+        peril: "sudden_pipe_burst",
+        coverageResult: "covered",
+        route: "fast_track",
+        deductibleEstimate: 1000,
+        deductibleNote: "All other perils.",
+        flags: [],
+        documentsRequested: ["photos"],
+        citedClauses: [{ id: "HO241-C2", text: "We cover sudden discharge of water." }],
+      },
+    },
+  });
+  check(again.tools.filter((step) => step.name === "create_claim").length === 1, "the same tool result does not add a second step");
+
+  const routed = applyVoiceSignal(
+    [{ id: "call-route", name: "route_claim", label: "Choosing the next step", detail: "Who should take it next.", status: "running" }],
+    filed.claim,
+    "HO-100241",
+    {
+      kind: "result",
+      id: "call-route",
+      name: "route_claim",
+      output: { ok: true, route: "fast_track", reasons: ["covered"], flags: [], documentsRequested: ["photos"] },
+    },
+  );
+  check(routed.routeComplete, "a finished route_claim can close the call");
+  check(routed.tools[0]?.status === "done" && routed.tools.length === 1, "route_claim replaces its running row");
+
+  const previousSecret = process.env.ELEVENLABS_TOOL_SECRET;
+  process.env.ELEVENLABS_TOOL_SECRET = "desk-secret";
+  try {
+    const { POST } = await import("../app/api/tools/[tool]/route");
+    const sessionId = `eval-voice-${Date.now()}`;
+    const token = issueVoiceSessionToken(sessionId, "HO-100241");
+    check(readVoiceSessionToken(token)?.sessionId === sessionId, "voice session token round-trips");
+    check(readVoiceSessionToken("nope") === null, "a bad voice token is rejected");
+    const denied = await POST(
+      new Request("http://local/api/tools/lookup_policy", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-elevenlabs-tool-secret": "wrong" },
+        body: JSON.stringify({ policy_number: "HO-100241", insured_last_name: "Chen", voice_session_token: token }),
+      }),
+      { params: Promise.resolve({ tool: "lookup_policy" }) },
+    );
+    check(denied.status === 401, "voice tool route still rejects a bad secret");
+    const response = await POST(
+      new Request("http://local/api/tools/lookup_policy", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-elevenlabs-tool-secret": "desk-secret" },
+        body: JSON.stringify({
+          policy_number: "HO-100241",
+          insured_last_name: "Chen",
+          session_id: sessionId,
+          voice_session_token: token,
+        }),
+      }),
+      { params: Promise.resolve({ tool: "lookup_policy" }) },
+    );
+    const body = (await response.json()) as { ok?: boolean; holder_token?: string };
+    check(response.status === 200 && body.ok === true && typeof body.holder_token === "string", "the webhook still returns holder_token");
+    const events = readVoiceEvents(sessionId, 0);
+    check(events.length === 1 && events[0]?.tool === "lookup_policy", "the tool result is published for the desk session");
+    check(!JSON.stringify(events[0]?.output).includes(String(body.holder_token)), "the published event redacts holder_token");
+  } finally {
+    if (previousSecret === undefined) delete process.env.ELEVENLABS_TOOL_SECRET;
+    else process.env.ELEVENLABS_TOOL_SECRET = previousSecret;
+  }
+  console.log("units  voice desk");
+}
+
 async function runSafetyArena() {
   const ids = SAFETY_SCENARIOS.map((scenario) => scenario.id);
   let stats = emptyArenaStats();
@@ -999,6 +1146,7 @@ async function checkAdjusterDecisions() {
 async function main() {
   console.log(process.env.EVAL_BASE_URL ? `evals against ${process.env.EVAL_BASE_URL}` : "evals in-process");
   await runUnitChecks();
+  await checkVoiceDesk();
   await checkModelWording();
   await checkStreamOrder();
   await runScenarios();
