@@ -557,22 +557,11 @@ export async function rememberIntake(
 export async function attachUpdateReceipt(claimId: string, updateId: string, trace: TraceReceipt): Promise<void> {
   const clean = sanitizeTraceReceipt(trace);
   if (!clean) return;
-  await enqueue(async () => {
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const loaded = await readPersisted();
-      const file = fromPersisted(loaded.file);
-      ensureSeeds(file);
-      const update = file.claims.find((item) => item.id === claimId)?.updates.find((item) => item.id === updateId);
-      if (!update) return;
-      update.trace = clean;
-      try {
-        await commit(file, loaded.etag, loaded.degraded);
-        return;
-      } catch (error) {
-        if (error instanceof ClaimConflict && attempt < 3) continue;
-        throw error;
-      }
-    }
+  await mutateStore((file) => {
+    const update = file.claims.find((item) => item.id === claimId)?.updates.find((item) => item.id === updateId);
+    if (!update) return { value: undefined, persist: false };
+    update.trace = clean;
+    return { value: undefined, persist: true };
   });
 }
 
