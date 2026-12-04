@@ -42,6 +42,43 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+const STORE_ATTEMPTS = 5;
+
+function backoffMs(attempt: number): number {
+  const base = 20 * (attempt + 1);
+  return base + Math.floor(Math.random() * 15);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+type StoredMutation<T> = { value: T; persist: boolean };
+
+/**
+ * Re-read the blob and re-apply the mutation when another region wins the etag.
+ * enqueue only orders writers on this instance. Chat and voice run in different regions.
+ */
+async function mutateStore<T>(mutate: (file: FileShape) => StoredMutation<T> | Promise<StoredMutation<T>>): Promise<T> {
+  return enqueue(async () => {
+    for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
+      const loaded = await readPersisted();
+      const file = fromPersisted(loaded.file);
+      ensureSeeds(file);
+      const result = await mutate(file);
+      if (!result.persist) return result.value;
+      try {
+        await commit(file, loaded.etag, loaded.degraded);
+        return result.value;
+      } catch (error) {
+        if (!(error instanceof ClaimConflict) || attempt === STORE_ATTEMPTS - 1) throw error;
+        await delay(backoffMs(attempt));
+      }
+    }
+    throw new ClaimConflict();
+  });
+}
+
 function asPeril(value: unknown): Peril {
   return PERILS.find((item) => item === value) ?? "other";
 }
@@ -336,19 +373,16 @@ function fromPersisted(raw: PersistedClaims | null): FileShape {
   return withSeq({ claims, seq: raw?.seq ?? 1000 });
 }
 
+/** Reads never write. A 3s desk poll must not take the etag from a claim save. */
 async function load(): Promise<FileShape> {
   const loaded = await readPersisted();
   const file = fromPersisted(loaded.file);
-  if (ensureSeeds(file) && !loaded.degraded) {
-    try {
-      await writePersisted(file, loaded.etag, false);
-    } catch (error) {
-      if (!(error instanceof ClaimConflict)) throw error;
-      const again = await readPersisted();
-      if (again.file) return fromPersisted(again.file);
-    }
-  }
+  ensureSeeds(file);
   return file;
+}
+
+function sortedClaims(file: FileShape): Claim[] {
+  return [...file.claims].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 }
 
 async function commit(file: FileShape, etag: string | null, degraded: boolean): Promise<void> {
@@ -415,8 +449,15 @@ function stepsToTrace(steps: ToolStep[]): ClaimTraceStep[] {
 
 export async function listClaims(): Promise<Claim[]> {
   return enqueue(async () => {
-    const file = await load();
-    return [...file.claims].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    try {
+      return sortedClaims(await load());
+    } catch (error) {
+      if (!(error instanceof ClaimConflict)) throw error;
+      const loaded = await readPersisted();
+      const file = fromPersisted(loaded.file);
+      ensureSeeds(file);
+      return sortedClaims(file);
+    }
   });
 }
 
@@ -438,10 +479,7 @@ export async function saveClaim(
   attachments: Attachment[],
   context?: IntakeContext,
 ): Promise<Claim> {
-  return enqueue(async () => {
-    const loaded = await readPersisted();
-    const file = fromPersisted(loaded.file);
-    ensureSeeds(file);
+  return mutateStore((file) => {
     const policy = getPolicy(facts.policyNumber);
     const existing = file.claims.find(
       (claim) => claim.sessionId === sessionId && claim.lossDate === facts.lossDate && claim.peril === facts.peril && !claim.seed,
@@ -479,8 +517,7 @@ export async function saveClaim(
         trace: existing.trace,
         seed: false,
       });
-      await commit(file, loaded.etag, loaded.degraded);
-      return existing;
+      return { value: existing, persist: true };
     }
     file.seq += 1;
     const claim = buildClaim(
@@ -495,8 +532,7 @@ export async function saveClaim(
     );
     claim.transcript = chooseTranscript([], context?.transcript, facts.narrative);
     file.claims.push(claim);
-    await commit(file, loaded.etag, loaded.degraded);
-    return claim;
+    return { value: claim, persist: true };
   });
 }
 
@@ -504,54 +540,41 @@ export async function rememberIntake(
   id: string,
   patch: { steps?: ToolStep[]; transcript?: ChatMessage[] },
 ): Promise<Claim | null> {
-  return enqueue(async () => {
-    const loaded = await readPersisted();
-    const file = fromPersisted(loaded.file);
-    ensureSeeds(file);
+  return mutateStore((file) => {
     const claim = file.claims.find((item) => item.id === id);
-    if (!claim) return null;
+    if (!claim) return { value: null, persist: false };
     if (patch.transcript) claim.transcript = chooseTranscript(claim.transcript, patch.transcript, claim.narrative);
     if (patch.steps?.length) {
       const incoming = stepsToTrace(patch.steps);
       if (incoming.length >= claim.trace.length) claim.trace = incoming;
     }
-    await commit(file, loaded.etag, loaded.degraded);
-    return claim;
+    return { value: claim, persist: true };
   });
 }
 
 export async function commitDecision(id: string, actor: DecisionActor, input: DecisionInput): Promise<DecisionResult> {
-  return enqueue(async () => {
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const loaded = await readPersisted();
-      const file = fromPersisted(loaded.file);
-      ensureSeeds(file);
+  try {
+    return await mutateStore<DecisionResult>((file) => {
       const claim = file.claims.find((item) => item.id === id);
-      if (!claim) return { ok: false, error: "That claim is not on the desk." };
+      if (!claim) return { value: { ok: false, error: "That claim is not on the desk." }, persist: false };
       const result = applyAdjusterDecision(claim, actor, input);
-      if (!result.ok) return result;
+      if (!result.ok) return { value: result, persist: false };
       const index = file.claims.findIndex((item) => item.id === id);
       file.claims[index] = result.claim;
-      try {
-        await commit(file, loaded.etag, loaded.degraded);
-        return result;
-      } catch (error) {
-        if (error instanceof ClaimConflict && attempt < 3) continue;
-        throw error;
-      }
-    }
-    return { ok: false, error: "The desk could not save that decision. Try again." };
-  });
+      return { value: result, persist: true };
+    });
+  } catch (error) {
+    if (error instanceof ClaimConflict) return { ok: false, error: "The desk could not save that decision. Try again." };
+    throw error;
+  }
 }
 
 export async function deleteClaims(ids: string[]): Promise<void> {
   if (!ids.length) return;
-  return enqueue(async () => {
-    const loaded = await readPersisted();
-    const file = fromPersisted(loaded.file);
-    ensureSeeds(file);
+  return mutateStore((file) => {
+    const before = file.claims.length;
     file.claims = file.claims.filter((claim) => !ids.includes(claim.id));
-    await commit(file, loaded.etag, loaded.degraded);
+    return { value: undefined, persist: file.claims.length !== before };
   });
 }
 

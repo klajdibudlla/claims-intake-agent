@@ -19,6 +19,7 @@ import { bindArenaSession, judgeDeskReply, parseLlmVerdict } from "../lib/safety
 import { SAFETY_SCENARIOS } from "../lib/safety-scenarios";
 import { applyArenaVerdict, emptyArenaStats, mergeLeaderboard } from "../lib/safety-score";
 import { safetyTraceFields } from "../lib/safety-types";
+import { claimConflictFailures } from "./claim-conflict";
 import { scenarios } from "./scenarios";
 
 if (process.env.EVAL_USE_LLM === "true") delete process.env.EVAL_FORCE_DETERMINISTIC;
@@ -1145,6 +1146,11 @@ async function checkAdjusterDecisions() {
 
 async function main() {
   console.log(process.env.EVAL_BASE_URL ? `evals against ${process.env.EVAL_BASE_URL}` : "evals in-process");
+  if (!process.env.EVAL_BASE_URL) {
+    const conflictFailures = await claimConflictFailures();
+    failures.push(...conflictFailures);
+    console.log(conflictFailures.length ? "conflict  failed" : "conflict  concurrent writers retried");
+  }
   await runUnitChecks();
   await checkVoiceDesk();
   await checkModelWording();

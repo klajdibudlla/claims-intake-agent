@@ -116,6 +116,8 @@ function LiveVoice({
   const soonTimer = useRef<number | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
   const pollRef = useRef<number | null>(null);
+  const reconnectRef = useRef<number | null>(null);
+  const afterRef = useRef(0);
 
   function clearTimers() {
     if (maxTimer.current) window.clearTimeout(maxTimer.current);
@@ -125,8 +127,11 @@ function LiveVoice({
   }
 
   function closeBus() {
-    sourceRef.current?.close();
+    if (reconnectRef.current) window.clearTimeout(reconnectRef.current);
+    reconnectRef.current = null;
+    const source = sourceRef.current;
     sourceRef.current = null;
+    source?.close();
     if (pollRef.current) window.clearInterval(pollRef.current);
     pollRef.current = null;
   }
@@ -237,10 +242,10 @@ function LiveVoice({
 
   function openBus(token: string) {
     closeBus();
-    let after = 0;
+    afterRef.current = 0;
     const apply = (event: BusEvent) => {
       if (!event.tool || !isDeskTool(event.tool)) return;
-      if (typeof event.seq === "number") after = Math.max(after, event.seq);
+      if (typeof event.seq === "number") afterRef.current = Math.max(afterRef.current, event.seq);
       deliver({
         kind: "result",
         id: `bus:${event.id ?? event.seq ?? event.tool}`,
@@ -250,7 +255,7 @@ function LiveVoice({
     };
     const poll = async () => {
       try {
-        const response = await fetch(`/api/voice/events?token=${encodeURIComponent(token)}&after=${after}`, {
+        const response = await fetch(`/api/voice/events?token=${encodeURIComponent(token)}&after=${afterRef.current}`, {
           cache: "no-store",
         });
         if (!response.ok) return;
@@ -260,21 +265,33 @@ function LiveVoice({
         // The next poll retries.
       }
     };
+    const openStream = () => {
+      const source = new EventSource(
+        `/api/voice/events?token=${encodeURIComponent(token)}&stream=1&after=${afterRef.current}`,
+      );
+      source.onmessage = (message) => {
+        try {
+          apply(JSON.parse(message.data) as BusEvent);
+        } catch {
+          // Comment heartbeats are not messages.
+        }
+      };
+      source.onerror = () => {
+        if (sourceRef.current !== source) return;
+        sourceRef.current = null;
+        source.close();
+        if (!alive.current || finished.current) return;
+        reconnectRef.current = window.setTimeout(() => {
+          reconnectRef.current = null;
+          if (!alive.current || finished.current || sourceRef.current) return;
+          sourceRef.current = openStream();
+        }, 750);
+      };
+      return source;
+    };
     void poll();
     pollRef.current = window.setInterval(() => void poll(), 800);
-    const source = new EventSource(`/api/voice/events?token=${encodeURIComponent(token)}&stream=1`);
-    source.onmessage = (message) => {
-      try {
-        apply(JSON.parse(message.data) as BusEvent);
-      } catch {
-        // Comment heartbeats are not messages.
-      }
-    };
-    source.onerror = () => {
-      source.close();
-      if (sourceRef.current === source) sourceRef.current = null;
-    };
-    sourceRef.current = source;
+    sourceRef.current = openStream();
   }
 
   useEffect(() => {

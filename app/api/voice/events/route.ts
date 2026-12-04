@@ -3,7 +3,10 @@ import { readVoiceEvents } from "../../../../lib/voice-bus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
+
+/** Close before the platform kills the function so the desk can reconnect. */
+const STREAM_LIMIT_MS = 270_000;
 
 function tokenFrom(request: Request): string {
   const url = new URL(request.url);
@@ -30,6 +33,18 @@ export async function GET(request: Request) {
   const encoder = new TextEncoder();
   let cursor = afterFrom(request);
   let timer: ReturnType<typeof setInterval> | null = null;
+  let limit: ReturnType<typeof setTimeout> | null = null;
+  const stop = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+    if (timer) clearInterval(timer);
+    if (limit) clearTimeout(limit);
+    timer = null;
+    limit = null;
+    try {
+      controller.close();
+    } catch {
+      // The browser already hung up.
+    }
+  };
   const body = new ReadableStream({
     start(controller) {
       const send = () => {
@@ -42,18 +57,14 @@ export async function GET(request: Request) {
       };
       send();
       timer = setInterval(send, 400);
-      const stop = () => {
-        if (timer) clearInterval(timer);
-        try {
-          controller.close();
-        } catch {
-          // The browser already hung up.
-        }
-      };
-      request.signal.addEventListener("abort", stop);
+      limit = setTimeout(() => stop(controller), STREAM_LIMIT_MS);
+      request.signal.addEventListener("abort", () => stop(controller));
     },
     cancel() {
       if (timer) clearInterval(timer);
+      if (limit) clearTimeout(limit);
+      timer = null;
+      limit = null;
     },
   });
 
