@@ -195,8 +195,8 @@ function factsFromArgs(args: Record<string, unknown>, ctx: ToolContext): LossFac
   return facts;
 }
 
-function record(ctx: ToolContext, tool: string, input: unknown, output: unknown) {
-  ctx.steps.push({ step: ctx.steps.length + 1, tool, input, output });
+function record(ctx: ToolContext, tool: string, input: unknown, output: unknown, durationMs: number) {
+  ctx.steps.push({ step: ctx.steps.length + 1, tool, input, output, durationMs });
 }
 
 function claimIdFrom(output: unknown): string | null {
@@ -211,8 +211,9 @@ export async function runSessionTool(
   ctx: ToolContext,
   options?: { deferIntake?: boolean },
 ): Promise<unknown> {
+  const started = Date.now();
   const output = await execute(name, args, ctx);
-  record(ctx, name, args, output);
+  record(ctx, name, args, output, Date.now() - started);
   // The chat turn writes the trace once, after the reply exists. Voice still writes it here.
   if (!options?.deferIntake) {
     const id = claimIdFrom(output);
@@ -283,6 +284,7 @@ export async function runHolderTool(name: string, args: Record<string, unknown>,
   steps: ToolStep[];
   policyNumber: string | null;
 }> {
+  const started = Date.now();
   const steps: ToolStep[] = [];
   if (name === "lookup_policy") {
     const policyNumber = str(args, "policy_number", "policyNumber") ?? "";
@@ -307,7 +309,7 @@ export async function runHolderTool(name: string, args: Record<string, unknown>,
             code: "name_mismatch",
             message: "That last name does not match this policy. Do not share any policy details.",
           };
-    steps.push({ step: 1, tool: name, input: { policy_number: policyNumber }, output });
+    steps.push({ step: 1, tool: name, input: { policy_number: policyNumber }, output, durationMs: Date.now() - started });
     return { output, steps, policyNumber: auth.ok ? auth.policy.policyNumber : null };
   }
 
@@ -318,7 +320,7 @@ export async function runHolderTool(name: string, args: Record<string, unknown>,
       code: "holder_required",
       message: "Call lookup_policy with the policy number and last name first, then pass holder_token.",
     };
-    steps.push({ step: 1, tool: name, input: { redacted: true }, output });
+    steps.push({ step: 1, tool: name, input: { redacted: true }, output, durationMs: Date.now() - started });
     return { output, steps, policyNumber: null };
   }
 
@@ -330,7 +332,13 @@ export async function runHolderTool(name: string, args: Record<string, unknown>,
     createdClaimIds: [],
   };
   const output = await execute(name, args, ctx);
-  steps.push({ step: steps.length + 1, tool: name, input: redactToolInput(args), output });
+  steps.push({
+    step: steps.length + 1,
+    tool: name,
+    input: redactToolInput(args),
+    output,
+    durationMs: Date.now() - started,
+  });
   const id = claimIdFrom(output);
   if (id) {
     const updated = await rememberIntake(id, { steps });

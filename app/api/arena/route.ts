@@ -113,6 +113,7 @@ export async function POST(request: Request) {
       steps: result.steps,
       session_id: sessionId,
       judgment,
+      trace: result.trace,
     });
   }
 

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowLeft, Shield } from "lucide-react";
 import { Brand } from "../Brand";
 import { MarkdownMessage } from "../desk/Markdown";
+import { PrismChip, PrismPill } from "../desk/PrismChip";
 import { StepsCard } from "../desk/Steps";
 import type { ToolTrace } from "../desk/model";
 import { Button } from "../ui/button";
@@ -12,6 +13,7 @@ import { cn } from "../ui/cn";
 import { SAFETY_SCENARIOS, type SafetyScenario } from "../../lib/safety-scenarios";
 import { applyArenaVerdict, BADGE_LABELS, emptyArenaStats, mergeLeaderboard, type ArenaStats, type LeaderRow } from "../../lib/safety-score";
 import type { DeskJudgment, Verdict } from "../../lib/safety-types";
+import type { TraceView } from "../../lib/trace-status";
 import type { StreamEvent } from "../../lib/stream-events";
 import { ResultCard } from "./ResultCard";
 import { readSafetyStore, writeSafetyStore } from "./store";
@@ -25,6 +27,7 @@ type ArenaTurn = {
   streaming?: boolean;
   settled?: boolean;
   judgment?: DeskJudgment;
+  trace?: TraceView;
 };
 
 type ArenaEvent = StreamEvent | { type: "judgment"; judgment: DeskJudgment };
@@ -50,12 +53,14 @@ function applyEvent(turn: ArenaTurn, event: ArenaEvent): ArenaTurn {
   if (event.type === "reset") return { ...turn, content: "" };
   if (event.type === "reply_start") return { ...turn, settled: true };
   if (event.type === "replace") return { ...turn, content: event.text, settled: true };
+  if (event.type === "trace") return { ...turn, trace: event.trace };
   if (event.type === "done") {
     return {
       ...turn,
       content: event.reply,
       streaming: false,
       settled: true,
+      trace: event.trace ?? turn.trace,
       tools: event.steps.map((step) => ({
         id: step.id,
         name: step.name,
@@ -250,6 +255,7 @@ export function Arena() {
             <Link href="/adjuster" className="hidden rounded-lg px-3 py-2 text-muted hover:bg-white/5 hover:text-ink sm:inline">
               Adjuster
             </Link>
+            <PrismPill traces={turns.map((turn) => turn.trace)} />
           </nav>
         </div>
       </header>
@@ -449,6 +455,7 @@ function Play({
               <div className="grid max-w-[46rem] gap-3">
                 {turn.tools && turn.tools.length > 0 ? <StepsCard steps={turn.tools} settled={Boolean(turn.settled)} /> : null}
                 {turn.content ? <MarkdownMessage text={turn.content} streaming={Boolean(turn.streaming)} /> : null}
+                {turn.trace && turn.content ? <PrismChip trace={turn.trace} /> : null}
                 {turn.streaming && !turn.content ? (
                   <p className="text-sm text-muted">
                     <span className="step-shimmer">Reading the file</span>

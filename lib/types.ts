@@ -1,3 +1,5 @@
+import type { TraceReceipt } from "./trace-status";
+
 export type Peril =
   | "sudden_pipe_burst"
   | "gradual_leak"
@@ -104,6 +106,8 @@ export type CustomerUpdate = {
   id: string;
   at: string;
   text: string;
+  /** Public PRISM receipt for this adjuster message. Never includes the API key. */
+  trace?: TraceReceipt;
 };
 
 export type HumanDecision = {
@@ -199,4 +203,5 @@ export type ToolStep = {
   tool: string;
   input: unknown;
   output: unknown;
+  durationMs?: number;
 };

@@ -1,4 +1,5 @@
 import { money, perilLabel, routeLabel } from "../../lib/format";
+import type { TraceView } from "../../lib/trace-status";
 import type { Peril, Route } from "../../lib/types";
 
 export type Profile = {
@@ -57,6 +58,7 @@ export type ChatTurn = {
   voiceKey?: string;
   kind?: "adjuster";
   updateId?: string;
+  trace?: TraceView;
 };
 
 export type StoredSession = {

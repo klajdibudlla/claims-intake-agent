@@ -1,3 +1,4 @@
+import type { TraceReceipt, TraceView } from "./trace-status";
 import type { Claim } from "./types";
 import type { PublicStep } from "./tool-status";
 
@@ -18,5 +19,6 @@ export type StreamEvent =
   | { type: "delta"; text: string }
   | { type: "reset" }
   | { type: "replace"; text: string; note?: string }
-  | { type: "done"; reply: string; claim: Claim | null; steps: PublicStep[] }
+  | { type: "trace"; trace: TraceView }
+  | { type: "done"; reply: string; claim: Claim | null; steps: PublicStep[]; trace?: TraceReceipt }
   | { type: "error"; message: string };

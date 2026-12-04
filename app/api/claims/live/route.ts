@@ -14,7 +14,13 @@ export async function GET(request: Request) {
   if (!sessionId || sessionId.length > 80) return Response.json({ claims: [], updates: [] });
   const claims = await claimsForSession(sessionId, session.policyNumber);
   const updates = claims.flatMap((claim) =>
-    claim.updates.map((update) => ({ id: update.id, claimId: claim.id, at: update.at, text: update.text })),
+    claim.updates.map((update) => ({
+      id: update.id,
+      claimId: claim.id,
+      at: update.at,
+      text: update.text,
+      ...(update.trace ? { trace: update.trace } : {}),
+    })),
   );
   return Response.json({
     claims: claims.map(toPublicClaim),

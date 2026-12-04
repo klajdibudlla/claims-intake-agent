@@ -4,6 +4,7 @@ import { applyAdjusterDecision, type DecisionActor, type DecisionInput, type Dec
 import { getPolicy } from "./policies";
 import { decideRoute, explainRoute } from "./routing";
 import { outcomeForStep } from "./tool-status";
+import { sanitizeTraceReceipt, type TraceReceipt } from "./trace-status";
 import type {
   Attachment,
   AuditEvent,
@@ -170,7 +171,8 @@ function normalizeUpdates(value: unknown): CustomerUpdate[] {
     if (!item || typeof item !== "object") return [];
     const record = item as Partial<CustomerUpdate>;
     if (typeof record.text !== "string" || !record.text.trim()) return [];
-    return [{ id: text(record.id) || "upd", at: text(record.at), text: record.text }];
+    const trace = sanitizeTraceReceipt(record.trace);
+    return [{ id: text(record.id) || "upd", at: text(record.at), text: record.text, ...(trace ? { trace } : {}) }];
   });
 }
 
@@ -549,6 +551,28 @@ export async function rememberIntake(
       if (incoming.length >= claim.trace.length) claim.trace = incoming;
     }
     return { value: claim, persist: true };
+  });
+}
+
+export async function attachUpdateReceipt(claimId: string, updateId: string, trace: TraceReceipt): Promise<void> {
+  const clean = sanitizeTraceReceipt(trace);
+  if (!clean) return;
+  await enqueue(async () => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const loaded = await readPersisted();
+      const file = fromPersisted(loaded.file);
+      ensureSeeds(file);
+      const update = file.claims.find((item) => item.id === claimId)?.updates.find((item) => item.id === updateId);
+      if (!update) return;
+      update.trace = clean;
+      try {
+        await commit(file, loaded.etag, loaded.degraded);
+        return;
+      } catch (error) {
+        if (error instanceof ClaimConflict && attempt < 3) continue;
+        throw error;
+      }
+    }
   });
 }
 
