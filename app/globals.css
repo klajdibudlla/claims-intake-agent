@@ -216,6 +216,69 @@ select:focus-visible {
   animation: step-shimmer 1.6s linear infinite;
 }
 
+@keyframes result-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes snippet-glow {
+  from {
+    background-color: rgba(165, 180, 252, 0.42);
+  }
+  to {
+    background-color: rgba(165, 180, 252, 0.16);
+  }
+}
+
+@keyframes snippet-glow-gap {
+  from {
+    background-color: rgba(251, 113, 133, 0.38);
+  }
+  to {
+    background-color: rgba(251, 113, 133, 0.14);
+  }
+}
+
+@keyframes streak-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.12);
+    color: #a5b4fc;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.result-in {
+  animation: result-in 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.snippet-mark {
+  border-radius: 0.25rem;
+  box-decoration-break: clone;
+  background-color: rgba(165, 180, 252, 0.16);
+  color: inherit;
+  animation: snippet-glow 0.9s ease both;
+}
+
+.snippet-mark-gap {
+  background-color: rgba(251, 113, 133, 0.14);
+  animation-name: snippet-glow-gap;
+}
+
+.streak-pop {
+  animation: streak-pop 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-rise,
   .animate-toast,
@@ -226,7 +289,11 @@ select:focus-visible {
   .step-spinner,
   .step-shimmer,
   .mic-pulse,
-  .mic-pulse-speak {
+  .mic-pulse-speak,
+  .result-in,
+  .snippet-mark,
+  .snippet-mark-gap,
+  .streak-pop {
     animation: none !important;
   }
 
