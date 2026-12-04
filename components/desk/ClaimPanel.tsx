@@ -63,6 +63,79 @@ export function ClaimCard({ claim }: { claim: PublicClaim | null }) {
     );
   }
 
+  if (!claim.id) {
+    const draftRoute = claim.route ? asRoute(claim.route) : null;
+    return (
+      <article className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p className="text-sm text-ink">In progress</p>
+            <p className="mt-1 text-sm text-muted">
+              {claim.coverageResult ? verdictLine(claim.coverageResult) : "Still collecting the loss."}
+            </p>
+          </div>
+          {claim.coverageResult || claim.route ? (
+            <div className="flex flex-wrap gap-1.5">
+              {claim.coverageResult ? (
+                <Badge tone={toneFor(claim.coverageResult)}>{humanizeToken(claim.coverageResult)}</Badge>
+              ) : null}
+              {claim.route ? (
+                <Badge tone={toneFor(claim.route)}>{draftRoute ? routeLabel(draftRoute) : humanizeToken(claim.route)}</Badge>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        <p className="mt-3 text-[12px] leading-5 text-muted">This notice is not a payment decision.</p>
+        <dl className="mt-4 grid grid-cols-[92px_1fr] gap-x-3 gap-y-2 text-sm">
+          {claim.lossDate ? (
+            <>
+              <dt className="text-muted">Loss date</dt>
+              <dd className="text-ink">{claim.lossDate}</dd>
+            </>
+          ) : null}
+          {claim.address ? (
+            <>
+              <dt className="text-muted">Address</dt>
+              <dd className="text-ink">{claim.address}</dd>
+            </>
+          ) : null}
+          {claim.peril ? (
+            <>
+              <dt className="text-muted">Peril</dt>
+              <dd className="text-ink">{perilLabel(asPeril(claim.peril))}</dd>
+            </>
+          ) : null}
+          {claim.flags.length ? (
+            <>
+              <dt className="text-muted">Flags</dt>
+              <dd className="text-ink">{claim.flags.map(humanizeToken).join(", ")}</dd>
+            </>
+          ) : null}
+          {claim.documentsRequested.length ? (
+            <>
+              <dt className="text-muted">Documents</dt>
+              <dd className="text-ink">{claim.documentsRequested.map(humanizeToken).join(", ")}</dd>
+            </>
+          ) : null}
+        </dl>
+        {claim.citedClauses.length ? (
+          <div className="mt-4 grid gap-3">
+            <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">Clauses</p>
+            {claim.citedClauses.map((clause) => (
+              <blockquote key={clause.id} className="border-l border-white/15 pl-3">
+                <p className="text-[12px] text-muted">
+                  <span className="font-mono">{clause.id}</span>
+                  {clause.title ? <span> · {clause.title}</span> : null}
+                </p>
+                <p className="mt-1 text-sm leading-6 text-zinc-300">{clause.text}</p>
+              </blockquote>
+            ))}
+          </div>
+        ) : null}
+      </article>
+    );
+  }
+
   const route = asRoute(claim.route);
   const flags = claim.flags.length ? claim.flags.map(humanizeToken).join(", ") : "None";
   const documents = claim.documentsRequested.length

@@ -18,6 +18,8 @@ export function Composer({
   onStop,
   onRetry,
   voice,
+  voiceLive,
+  voiceBar,
 }: {
   draft: string;
   pending: boolean;
@@ -31,6 +33,8 @@ export function Composer({
   onStop: () => void;
   onRetry: () => void;
   voice: ReactNode;
+  voiceLive?: boolean;
+  voiceBar?: ReactNode;
 }) {
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -89,6 +93,10 @@ export function Composer({
               </button>
             </div>
           ) : null}
+          {voiceLive && voiceBar ? (
+            voiceBar
+          ) : (
+            <>
           <label htmlFor="composer" className="sr-only">
             Message
           </label>
@@ -157,6 +165,8 @@ export function Composer({
               </button>
             )}
           </div>
+            </>
+          )}
         </div>
         <p className="mt-2 px-6 text-center text-[12px] leading-5 text-muted">
           Names only — files are not uploaded. A police-report name is noted on a theft file. Not a payment decision.

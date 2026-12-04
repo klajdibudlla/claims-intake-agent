@@ -123,7 +123,7 @@ export function Transcript({
             </span>
             <div className="min-w-0 flex-1 space-y-3">
               {turn.tools?.length ? <StepsCard steps={turn.tools} settled={Boolean(turn.stepsSettled || !turn.streaming)} /> : null}
-              {turn.streaming && !turn.content && !turn.tools?.some((tool) => tool.status === "running") ? (
+              {turn.streaming && !turn.voiceKey && !turn.content && !turn.tools?.some((tool) => tool.status === "running") ? (
                 <Thinking label={turn.tools?.length ? "Writing the reply" : "Thinking"} />
               ) : null}
               {turn.content ? <MarkdownMessage text={turn.content} streaming={turn.streaming} /> : null}

@@ -21,8 +21,16 @@ type HolderPayload = {
   exp: number;
 };
 
+type VoicePayload = {
+  kind: "voice";
+  sessionId: string;
+  policyNumber: string;
+  exp: number;
+};
+
 const COOKIE = "fnol_session";
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+const VOICE_SESSION_MS = 30 * 60 * 1000;
 
 function secret(): string {
   if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
@@ -31,7 +39,7 @@ function secret(): string {
   return g.__fnolSessionSecret;
 }
 
-function sign(payload: SessionPayload | HolderPayload): string {
+function sign(payload: SessionPayload | HolderPayload | VoicePayload): string {
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = createHmac("sha256", secret()).update(body).digest("base64url");
   return `${body}.${sig}`;
@@ -79,6 +87,25 @@ export function readHolderToken(token: string | undefined | null): { policyNumbe
   const payload = unsign<HolderPayload>(token, "holder");
   if (!payload?.policyNumber) return null;
   return { policyNumber: payload.policyNumber };
+}
+
+/** Binds one ElevenLabs call to the signed-in desk session. The browser passes it as a dynamic variable. */
+export function issueVoiceSessionToken(sessionId: string, policyNumber: string): string {
+  return sign({
+    kind: "voice",
+    sessionId: sessionId.slice(0, 80),
+    policyNumber,
+    exp: Date.now() + VOICE_SESSION_MS,
+  });
+}
+
+export function readVoiceSessionToken(
+  token: string | undefined | null,
+): { sessionId: string; policyNumber: string } | null {
+  if (!token) return null;
+  const payload = unsign<VoicePayload>(token, "voice");
+  if (!payload?.policyNumber || !payload.sessionId) return null;
+  return { sessionId: payload.sessionId, policyNumber: payload.policyNumber };
 }
 
 export function secretsMatch(given: string | null | undefined, expected: string | undefined): boolean {
