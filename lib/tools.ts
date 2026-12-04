@@ -205,15 +205,23 @@ function claimIdFrom(output: unknown): string | null {
   return claim && typeof claim.id === "string" ? claim.id : null;
 }
 
-export async function runSessionTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<unknown> {
+export async function runSessionTool(
+  name: string,
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+  options?: { deferIntake?: boolean },
+): Promise<unknown> {
   const started = Date.now();
   const output = await execute(name, args, ctx);
   record(ctx, name, args, output, Date.now() - started);
-  const id = claimIdFrom(output);
-  if (id) {
-    const updated = await rememberIntake(id, { steps: ctx.steps });
-    if (updated && output && typeof output === "object" && "claim" in output) {
-      (output as { claim: unknown }).claim = updated;
+  // The chat turn writes the trace once, after the reply exists. Voice still writes it here.
+  if (!options?.deferIntake) {
+    const id = claimIdFrom(output);
+    if (id) {
+      const updated = await rememberIntake(id, { steps: ctx.steps });
+      if (updated && output && typeof output === "object" && "claim" in output) {
+        (output as { claim: unknown }).claim = updated;
+      }
     }
   }
   return output;

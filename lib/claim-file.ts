@@ -6,6 +6,20 @@ const LOCAL_FILE = process.env.CLAIMS_STORE_PATH || "/tmp/fnol-claims.json";
 
 export type PersistedClaims = { claims: unknown[]; seq: number };
 
+export type ClaimFileSnapshot = { file: PersistedClaims | null; etag: string | null; degraded: boolean };
+
+/** Eval-only stand-in for the private blob. Production never sets this. */
+export type ClaimFileIo = {
+  read: () => Promise<ClaimFileSnapshot>;
+  write: (file: PersistedClaims, etag: string | null, degraded: boolean) => Promise<string | null>;
+};
+
+let testIo: ClaimFileIo | null = null;
+
+export function setClaimFileIoForTests(next: ClaimFileIo | null) {
+  testIo = next;
+}
+
 export class ClaimConflict extends Error {
   constructor() {
     super("claim store conflict");
@@ -55,7 +69,8 @@ function safeError(error: unknown): string {
   return error.message;
 }
 
-export async function readPersisted(): Promise<{ file: PersistedClaims | null; etag: string | null; degraded: boolean }> {
+export async function readPersisted(): Promise<ClaimFileSnapshot> {
+  if (testIo) return testIo.read();
   if (claimStoreMode() === "file") return { file: readLocal(), etag: null, degraded: false };
   try {
     const result = await get(PATHNAME, { access: "private", useCache: false });
@@ -76,6 +91,7 @@ export async function readPersisted(): Promise<{ file: PersistedClaims | null; e
 
 /** Returns the new etag. A degraded read never overwrites the shared blob. */
 export async function writePersisted(file: PersistedClaims, etag: string | null, degraded: boolean): Promise<string | null> {
+  if (testIo) return testIo.write(file, etag, degraded);
   if (claimStoreMode() === "file" || degraded) {
     writeLocal(file);
     return null;

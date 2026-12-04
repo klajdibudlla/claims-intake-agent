@@ -264,7 +264,7 @@ async function runModelLoop(input: TurnInput, policy: Policy, ctx: ToolContext, 
       } catch {
         args = {};
       }
-      const output = await runSessionTool(name, args, ctx);
+      const output = await runSessionTool(name, args, ctx, { deferIntake: true });
       messages.push({
         role: "tool",
         tool_call_id: call.id,
