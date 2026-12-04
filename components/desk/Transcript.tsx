@@ -122,17 +122,24 @@ export function Transcript({
             </div>
           </article>
         ) : (
-          <article key={`assistant-${index}`} className="group animate-rise flex gap-3" aria-busy={turn.streaming ? true : undefined}>
-            <span className="glass-inset mt-0.5 grid size-7 shrink-0 place-items-center rounded-full">
-              <Mark className="size-4" />
+          <article key={turn.updateId ?? `assistant-${index}`} className="group animate-rise flex gap-3" aria-busy={turn.streaming ? true : undefined}>
+            <span className="glass-inset mt-0.5 grid size-7 shrink-0 place-items-center rounded-full text-[10px] tracking-wide text-muted">
+              {turn.kind === "adjuster" ? "AD" : <Mark className="size-4" />}
             </span>
             <div className="min-w-0 flex-1 space-y-3">
+              {turn.kind === "adjuster" ? (
+                <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-accent">Adjuster</p>
+              ) : null}
               {turn.tools?.length ? <StepsCard steps={turn.tools} settled={Boolean(turn.stepsSettled || !turn.streaming)} /> : null}
               {turn.streaming && !turn.content ? <ThinkingLine label={thinkingCopy(turn)} /> : null}
               {turn.content ? (
-                <div className={turn.streaming ? "reply-in" : undefined}>
-                  <MarkdownMessage text={turn.content} streaming={turn.streaming} />
-                </div>
+                turn.kind === "adjuster" ? (
+                  <p className="whitespace-pre-wrap text-[15px] leading-7 text-zinc-100">{turn.content}</p>
+                ) : (
+                  <div className={turn.streaming ? "reply-in" : undefined}>
+                    <MarkdownMessage text={turn.content} streaming={turn.streaming} />
+                  </div>
+                )
               ) : null}
               {turn.note ? <p className="text-[12px] leading-5 text-muted">{turn.note}</p> : null}
               {turn.stopped ? <p className="text-[12px] text-muted">Stopped</p> : null}

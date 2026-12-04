@@ -144,6 +144,67 @@ export function Desk() {
     setSessions(next.filter((item) => item.policyNumber === profile.policyNumber));
   }, [phase, profile, sessionId, turns, claim]);
 
+  const toastedUpdates = useRef(new Set<string>());
+  const turnsRef = useRef(turns);
+  const toastRef = useRef(pushToast);
+  turnsRef.current = turns;
+  toastRef.current = pushToast;
+
+  useEffect(() => {
+    if (phase !== "in" || !sessionId) return;
+    let stop = false;
+    async function pull() {
+      try {
+        const response = await fetch(`/api/claims/live?session_id=${encodeURIComponent(sessionId)}`, { cache: "no-store" });
+        if (stop || !response.ok) return;
+        const body = (await response.json()) as {
+          claims?: PublicClaim[];
+          updates?: Array<{ id: string; text: string }>;
+        };
+        const incoming = body.claims ?? [];
+        const updates = (body.updates ?? []).filter((update) => update.id && update.text);
+        setClaim((current) => {
+          if (!incoming.length) return current;
+          if (!current) return incoming[0] ?? null;
+          const match = incoming.find((item) => item.id === current.id);
+          return match ? { ...current, ...match } : current;
+        });
+        const known = new Set(turnsRef.current.flatMap((turn) => (turn.updateId ? [turn.updateId] : [])));
+        const fresh = updates.filter((update) => !known.has(update.id) && !toastedUpdates.current.has(update.id));
+        fresh.forEach((update) => toastedUpdates.current.add(update.id));
+        setTurns((current) => {
+          const withClaims = current.map((turn) => {
+            if (!turn.claim) return turn;
+            const match = incoming.find((item) => item.id === turn.claim?.id);
+            return match ? { ...turn, claim: { ...turn.claim, ...match } } : turn;
+          });
+          const ids = new Set(withClaims.flatMap((turn) => (turn.updateId ? [turn.updateId] : [])));
+          const missing = fresh.filter((update) => !ids.has(update.id));
+          if (!missing.length) return withClaims;
+          return [
+            ...withClaims,
+            ...missing.map((update) => ({
+              role: "assistant" as const,
+              kind: "adjuster" as const,
+              updateId: update.id,
+              content: update.text,
+            })),
+          ];
+        });
+        const latest = fresh[fresh.length - 1];
+        if (latest) toastRef.current({ tone: "ok", title: "Adjuster update", detail: latest.text });
+      } catch {
+        // The next poll retries.
+      }
+    }
+    void pull();
+    const timer = window.setInterval(() => void pull(), 3000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [phase, sessionId]);
+
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el || !stickRef.current) return;
@@ -544,6 +605,12 @@ export function Desk() {
                 {profile.namedInsured} · {profile.policyNumber}
               </p>
             </div>
+            <Link
+              href="/adjuster"
+              className="shrink-0 rounded-full px-3 py-1.5 text-[12px] text-muted hover:bg-white/5 hover:text-ink"
+            >
+              Adjuster desk
+            </Link>
             <Link
               href="/arena"
               className="shrink-0 rounded-full px-3 py-1.5 text-[12px] text-muted hover:bg-white/5 hover:text-ink"

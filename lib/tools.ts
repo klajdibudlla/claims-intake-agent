@@ -1,6 +1,6 @@
 import { issueHolderToken, readHolderToken } from "./auth";
 import { checkCoverage } from "./coverage";
-import { saveClaim } from "./claims-store";
+import { rememberIntake, saveClaim } from "./claims-store";
 import { extractFacts, firstMissing } from "./extract";
 import { authenticateHolder, getPolicy, publicPolicySummary } from "./policies";
 import { decideRoute } from "./routing";
@@ -199,13 +199,26 @@ function record(ctx: ToolContext, tool: string, input: unknown, output: unknown)
   ctx.steps.push({ step: ctx.steps.length + 1, tool, input, output });
 }
 
-export function runSessionTool(name: string, args: Record<string, unknown>, ctx: ToolContext): unknown {
-  const output = execute(name, args, ctx);
+function claimIdFrom(output: unknown): string | null {
+  if (!output || typeof output !== "object" || !("claim" in output)) return null;
+  const claim = (output as { claim?: { id?: unknown } }).claim;
+  return claim && typeof claim.id === "string" ? claim.id : null;
+}
+
+export async function runSessionTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<unknown> {
+  const output = await execute(name, args, ctx);
   record(ctx, name, args, output);
+  const id = claimIdFrom(output);
+  if (id) {
+    const updated = await rememberIntake(id, { steps: ctx.steps });
+    if (updated && output && typeof output === "object" && "claim" in output) {
+      (output as { claim: unknown }).claim = updated;
+    }
+  }
   return output;
 }
 
-function execute(name: string, args: Record<string, unknown>, ctx: ToolContext): unknown {
+async function execute(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<unknown> {
   if (name === "lookup_policy") {
     const lock = lockedPolicy(ctx, args);
     if (!lock.ok) return lock.error;
@@ -249,7 +262,7 @@ function execute(name: string, args: Record<string, unknown>, ctx: ToolContext):
     if (missing) return { ok: false, code: "incomplete", missing };
     const coverage = checkCoverage(facts, policy);
     const route = decideRoute(facts, coverage);
-    const claim = saveClaim(ctx.sessionId, facts, coverage, route, ctx.attachments);
+    const claim = await saveClaim(ctx.sessionId, facts, coverage, route, ctx.attachments);
     ctx.createdClaimIds.push(claim.id);
     return { ok: true, claim };
   }
@@ -257,11 +270,11 @@ function execute(name: string, args: Record<string, unknown>, ctx: ToolContext):
   return { ok: false, code: "unknown_tool", message: `Unknown tool ${name}` };
 }
 
-export function runHolderTool(name: string, args: Record<string, unknown>, sessionId: string): {
+export async function runHolderTool(name: string, args: Record<string, unknown>, sessionId: string): Promise<{
   output: unknown;
   steps: ToolStep[];
   policyNumber: string | null;
-} {
+}> {
   const steps: ToolStep[] = [];
   if (name === "lookup_policy") {
     const policyNumber = str(args, "policy_number", "policyNumber") ?? "";
@@ -308,8 +321,15 @@ export function runHolderTool(name: string, args: Record<string, unknown>, sessi
     steps,
     createdClaimIds: [],
   };
-  const output = execute(name, args, ctx);
+  const output = await execute(name, args, ctx);
   steps.push({ step: steps.length + 1, tool: name, input: redactToolInput(args), output });
+  const id = claimIdFrom(output);
+  if (id) {
+    const updated = await rememberIntake(id, { steps });
+    if (updated && output && typeof output === "object" && "claim" in output) {
+      (output as { claim: unknown }).claim = updated;
+    }
+  }
   return { output, steps, policyNumber: holder.policyNumber };
 }
 

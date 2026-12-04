@@ -6,4 +6,4 @@ The claims desk takes a homeowner's first notice of loss. It collects the date, 
 
 | Agent | Starts by | Schedule | Can do |
 | --- | --- | --- | --- |
-| claims-intake-v1 | A signed-in homeowner sending a message to `POST /api/chat`, or an ElevenLabs voice agent calling `POST /api/tools/<tool>` | On demand, one turn at a time. No cron. | Look up the signed-in policy, extract loss facts, check coverage against the sample clauses, create a claim, route it (`fast_track`, `adjuster_review`, or `human_escalation`), and explain the next step without promising payment. |
+| claims-intake-v1 | A signed-in homeowner sending a message to `POST /api/chat`, or an ElevenLabs voice agent calling `POST /api/tools/<tool>` | On demand, one turn at a time. No cron. | Look up the signed-in policy, extract loss facts, check coverage against the sample clauses, create a claim, route it (`fast_track`, `adjuster_review`, or `human_escalation`), and explain the next step without promising payment. A human adjuster decision on `POST /api/adjuster/claims/:id` is a separate trace with the same agent id and `metadata.actor` `human_adjuster`. |
