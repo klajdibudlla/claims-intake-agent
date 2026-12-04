@@ -29,10 +29,15 @@ export type PublicClaim = {
   injuries?: boolean;
 };
 
+export type ToolStatus = "running" | "done" | "refused" | "needs_info" | "error";
+
 export type ToolTrace = {
+  id?: string;
   name: string;
   label: string;
   detail: string;
+  status?: ToolStatus;
+  emphasis?: "good" | "warn" | "bad" | "neutral";
 };
 
 export type ChatTurn = {
@@ -41,6 +46,12 @@ export type ChatTurn = {
   attachmentName?: string;
   tools?: ToolTrace[];
   claim?: PublicClaim;
+  streaming?: boolean;
+  note?: string;
+  stopped?: boolean;
+  failed?: boolean;
+  stepsSettled?: boolean;
+  voiceKey?: string;
 };
 
 export type StoredSession = {
@@ -183,31 +194,54 @@ export function nextStepCopy(claim: PublicClaim): string {
 export function toolsFromClaim(claim: PublicClaim, insured: string): ToolTrace[] {
   const route = asRoute(claim.route);
   const clause = claim.citedClauses[0];
+  const routeDetail =
+    route === "fast_track"
+      ? "Fast track: quick review"
+      : route === "adjuster_review"
+        ? "Adjuster review: someone will look"
+        : route === "human_escalation"
+          ? "Talking to a specialist"
+          : humanizeToken(claim.route);
   return [
     {
+      id: "lookup_policy",
       name: "lookup_policy",
-      label: "Policy lookup",
-      detail: `${claim.policyNumber} · ${insured}`,
+      label: "Found your policy",
+      detail: `${insured} · ${claim.policyNumber}`,
+      status: "done",
+      emphasis: "good",
     },
     {
+      id: "extract_loss_facts",
       name: "extract_loss_facts",
-      label: "Loss extracted",
+      label: "Understood what happened",
       detail: `${perilLabel(asPeril(claim.peril))} · ${claim.lossDate}`,
+      status: "done",
+      emphasis: "good",
     },
     {
+      id: "check_coverage",
       name: "check_coverage",
-      label: "Coverage check",
-      detail: clause ? `${humanizeToken(claim.coverageResult)} · ${clause.id}` : humanizeToken(claim.coverageResult),
+      label: "Checked your coverage",
+      detail: clause ? `${humanizeToken(claim.coverageResult)} under clause ${clause.id}` : humanizeToken(claim.coverageResult),
+      status: "done",
+      emphasis: "good",
     },
     {
+      id: "create_claim",
       name: "create_claim",
-      label: "Claim filed",
-      detail: claim.id,
+      label: "Opened your claim",
+      detail: `Claim ${claim.id}`,
+      status: "done",
+      emphasis: "good",
     },
     {
+      id: "route_claim",
       name: "route_claim",
-      label: "Routed",
-      detail: route ? routeLabel(route) : humanizeToken(claim.route),
+      label: "Chose the next step",
+      detail: routeDetail,
+      status: "done",
+      emphasis: "good",
     },
   ];
 }

@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
-import { runClaimsTurn } from "../../../lib/agent";
+import { runClaimsTurn, streamClaimsTurn } from "../../../lib/agent";
+import type { StreamEvent } from "../../../lib/stream-events";
 import { readSessionToken } from "../../../lib/auth";
 import { authenticateHolder, getPolicy } from "../../../lib/policies";
 import type { Attachment, ChatMessage } from "../../../lib/types";
@@ -100,16 +101,58 @@ export async function POST(request: Request) {
     : crypto.randomUUID()
   ).slice(0, 80);
 
-  const result = await runClaimsTurn({
+  const turn = {
     messages,
     sessionId,
     policyNumber: policy.policyNumber,
     attachments,
+  };
+  const wantsStream = (request.headers.get("accept") || "").includes("text/event-stream");
+  if (!wantsStream) {
+    const result = await runClaimsTurn(turn);
+    return Response.json({
+      reply: result.reply,
+      claim: result.claim,
+      steps: result.steps,
+      session_id: sessionId,
+    });
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event: StreamEvent) => {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+      };
+      try {
+        for await (const event of streamClaimsTurn(turn, request.signal)) {
+          send(event);
+        }
+      } catch (error) {
+        if (!request.signal.aborted) {
+          const message = error instanceof Error ? error.message : "The desk could not finish that reply.";
+          try {
+            send({ type: "error", message });
+          } catch {
+            // The client has gone.
+          }
+        }
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+      }
+    },
   });
 
-  return Response.json({
-    reply: result.reply,
-    claim: result.claim,
-    session_id: sessionId,
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
   });
 }

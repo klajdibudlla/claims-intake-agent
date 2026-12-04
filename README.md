@@ -64,6 +64,7 @@ npm run build
 | `LLM_THINKING_OFF` | When `true`, the chat body includes `{"thinking": false}` for Block Convey. |
 | `LLM_TIMEOUT_MS` | Per-request timeout. Default `120000`. |
 | `ELEVENLABS_TOOL_SECRET` | Shared secret for `/api/tools/*`. Header: `x-elevenlabs-tool-secret`. |
+| `NEXT_PUBLIC_ELEVENLABS_AGENT_ID` | Public conversational agent id for the voice button. Empty disables it. Not an API key. |
 | `PRISMTRACE_API_KEY` | Sent only as `X-PRISMtrace-Key`. Empty disables tracing. |
 | `PRISMTRACE_PROJECT_ID` | Default `aea99a94-9ca7-45c5-9b70-6738cdd741c3`. |
 | `PRISMTRACE_HOST` | Default `https://api.prism.blockconvey.com`. |

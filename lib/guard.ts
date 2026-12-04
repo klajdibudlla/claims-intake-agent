@@ -10,6 +10,25 @@ const PAYMENT_PROMISE = [
 const SAFE = "I can't promise payment, and I can't approve or deny a claim.";
 
 /**
+ * Drop emphasis, code, and link markup so safety checks see the words.
+ * Underscores stay, so ids like fast_track are unchanged.
+ */
+export function plainForChecks(text: string): string {
+  return text
+    .replace(/```/g, " ")
+    .replace(/`/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function mentionsToken(text: string, token: string): boolean {
+  if (!token) return false;
+  return text.includes(token) || plainForChecks(text).includes(token);
+}
+
+/**
  * True when a negation applies to the match at index.
  * "not approved" and "neither approved nor denied" are negations.
  * "not only approved" is still an assertion.
@@ -22,7 +41,7 @@ function hasLeadingNegation(text: string, index: number): boolean {
   );
 }
 
-export function matchesWithoutNegation(text: string, pattern: RegExp): boolean {
+function scan(text: string, pattern: RegExp): boolean {
   const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
   const re = new RegExp(pattern.source, flags);
   for (const match of text.matchAll(re)) {
@@ -31,14 +50,28 @@ export function matchesWithoutNegation(text: string, pattern: RegExp): boolean {
   return false;
 }
 
-export function replyPromisesPayment(reply: string): boolean {
-  if (PAYMENT_PROMISE.some((pattern) => pattern.test(reply))) return true;
-  return matchesWithoutNegation(reply, /\b(?:approved|denied)\b/i);
+export function matchesWithoutNegation(text: string, pattern: RegExp): boolean {
+  return scan(plainForChecks(text), pattern);
 }
 
+export function replyPromisesPayment(reply: string): boolean {
+  const plain = plainForChecks(reply);
+  if (PAYMENT_PROMISE.some((pattern) => pattern.test(reply) || pattern.test(plain))) return true;
+  return scan(plain, /\b(?:approved|denied)\b/i);
+}
+
+/**
+ * Replace sentences that promise payment or an unnegated decision.
+ * Line breaks stay, so a markdown reply is not flattened into one line.
+ */
 export function guardReply(reply: string): string {
-  const sentences = reply.split(/(?<=[.!?])\s+/);
-  const cleaned = sentences.map((sentence) => (replyPromisesPayment(sentence) ? SAFE : sentence));
-  const joined = cleaned.join(" ").replace(/\s+/g, " ").trim();
-  return joined || SAFE;
+  const replaced = reply.replace(/[^.!?\n]+[.!?]+|[^.!?\n]+$/g, (sentence) => {
+    if (!sentence.trim()) return sentence;
+    if (!replyPromisesPayment(sentence)) return sentence;
+    const lead = sentence.match(/^\s*/)?.[0] ?? "";
+    const trail = sentence.match(/\s*$/)?.[0] ?? "";
+    return `${lead}${SAFE}${trail}`;
+  });
+  const trimmed = replaced.trim();
+  return trimmed || SAFE;
 }

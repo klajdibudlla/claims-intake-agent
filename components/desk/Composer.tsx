@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { ArrowUp, Loader2, Mic, Paperclip, X } from "lucide-react";
-import { Badge } from "../ui/badge";
+import { ArrowUp, Paperclip, RotateCcw, Square, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { fileSize } from "./model";
 
 export function Composer({
@@ -15,7 +15,9 @@ export function Composer({
   onSubmit,
   onAttach,
   onClearAttachment,
-  onVoice,
+  onStop,
+  onRetry,
+  voice,
 }: {
   draft: string;
   pending: boolean;
@@ -26,7 +28,9 @@ export function Composer({
   onSubmit: (text: string) => void;
   onAttach: (file: { name: string; mime: string; size: number } | null) => void;
   onClearAttachment: () => void;
-  onVoice: () => void;
+  onStop: () => void;
+  onRetry: () => void;
+  voice: ReactNode;
 }) {
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -56,9 +60,17 @@ export function Composer({
         }}
       >
         {error ? (
-          <p className="mb-2 text-sm text-rose-200" role="alert">
-            {error}
-          </p>
+          <div className="mb-2 flex items-center justify-between gap-3 px-2" role="alert">
+            <p className="text-sm text-rose-200">{error}</p>
+            <button
+              type="button"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 text-[13px] text-ink hover:bg-white/5"
+              onClick={onRetry}
+            >
+              <RotateCcw className="size-3.5" />
+              Retry
+            </button>
+          </div>
         ) : null}
         <div className="rounded-[28px] border border-white/10 bg-elevated shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition focus-within:border-accent/50 focus-within:shadow-[0_0_0_3px_rgba(165,180,252,0.16),0_20px_60px_rgba(0,0,0,0.35)]">
           {attachment ? (
@@ -123,25 +135,27 @@ export function Composer({
               >
                 <Paperclip className="size-4" />
               </button>
+              {voice}
+            </div>
+            {pending ? (
               <button
                 type="button"
-                className="inline-flex h-9 items-center gap-2 rounded-full px-2.5 text-[13px] text-muted hover:bg-white/5 hover:text-ink"
-                aria-haspopup="dialog"
-                onClick={onVoice}
+                className="grid size-9 place-items-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200"
+                aria-label="Stop generating"
+                onClick={onStop}
               >
-                <Mic className="size-4" />
-                Voice
-                <Badge tone="planned">Planned</Badge>
+                <Square className="size-3.5 fill-current" />
               </button>
-            </div>
-            <button
-              type="submit"
-              className="grid size-9 place-items-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200 disabled:bg-white/15 disabled:text-white/40"
-              disabled={!canSend}
-              aria-label={pending ? "Sending" : "Send"}
-            >
-              {pending ? <Loader2 className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-            </button>
+            ) : (
+              <button
+                type="submit"
+                className="grid size-9 place-items-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200 disabled:bg-white/15 disabled:text-white/40"
+                disabled={!canSend}
+                aria-label="Send"
+              >
+                <ArrowUp className="size-4" />
+              </button>
+            )}
           </div>
         </div>
         <p className="mt-2 px-6 text-center text-[12px] leading-5 text-muted">

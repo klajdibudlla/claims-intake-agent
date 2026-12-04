@@ -1,14 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Menu } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { ArrowDown, Menu } from "lucide-react";
 import { ClaimCard, IntakeStepper } from "./desk/ClaimPanel";
 import { Composer } from "./desk/Composer";
 import {
   SAMPLES,
   intakeSteps,
   sessionTitle,
-  toolsFromClaim,
   type ChatTurn,
   type Profile,
   type PublicClaim,
@@ -21,7 +20,11 @@ import { SignIn } from "./desk/SignIn";
 import { DeskSkeleton } from "./desk/Skeleton";
 import { Toasts } from "./desk/Toasts";
 import { Transcript } from "./desk/Transcript";
-import { VoiceDialog } from "./desk/VoiceDialog";
+import { VoiceControls } from "./desk/VoiceControls";
+import type { PublicStep } from "../lib/tool-status";
+import type { StreamEvent } from "../lib/stream-events";
+
+const voiceAgentId = process.env.NEXT_PUBLIC_ELEVENLABS_AGENT_ID?.trim() ?? "";
 
 type Attachment = { name: string; mime: string; size: number };
 
@@ -48,12 +51,16 @@ export function Desk() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [claim, setClaim] = useState<PublicClaim | null>(null);
-  const [freshIndex, setFreshIndex] = useState<number | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [voiceOpen, setVoiceOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [showJump, setShowJump] = useState(false);
   const requestGen = useRef(0);
   const timers = useRef<number[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const retryRef = useRef<{ history: ChatTurn[]; attachment: Attachment | null } | null>(null);
+  const toastedClaim = useRef<string | null>(null);
 
   function pushToast(toast: Omit<ToastItem, "id">) {
     const id = Date.now() + Math.random();
@@ -79,7 +86,6 @@ export function Desk() {
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setSidebarOpen(false);
-        setVoiceOpen(false);
       }
     }
     window.addEventListener("keydown", onKey);
@@ -127,11 +133,30 @@ export function Desk() {
       policyNumber: profile.policyNumber,
       title: sessionTitle(turns),
       updatedAt: Date.now(),
-      turns,
+      turns: turns.map((turn) => ({
+        ...turn,
+        streaming: false,
+        tools: turn.tools?.map((tool) => (tool.status === "running" ? { ...tool, status: "done" as const } : tool)),
+      })),
       claim,
     });
     setSessions(next.filter((item) => item.policyNumber === profile.policyNumber));
   }, [phase, profile, sessionId, turns, claim]);
+
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || !stickRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [turns, pending]);
+
+  function onScroll() {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = gap < 72;
+    stickRef.current = near;
+    setShowJump(!near);
+  }
 
   useEffect(() => {
     if (phase === "in" && profile) document.title = `${profile.policyNumber} — Northline`;
@@ -139,8 +164,13 @@ export function Desk() {
   }, [phase, profile]);
 
   function invalidateRequest() {
+    abortRef.current?.abort();
     requestGen.current += 1;
     setPending(false);
+  }
+
+  function stop() {
+    abortRef.current?.abort();
   }
 
   async function signIn(event?: FormEvent) {
@@ -168,7 +198,6 @@ export function Desk() {
       setClaim(null);
       setDraft("");
       setAttachment(null);
-      setFreshIndex(null);
       setSessionId(id);
       setPhase("in");
       pushToast({ tone: "ok", title: "Signed in", detail: nextProfile.namedInsured });
@@ -189,7 +218,6 @@ export function Desk() {
     setClaim(null);
     setDraft("");
     setAttachment(null);
-    setFreshIndex(null);
     setError("");
     setSidebarOpen(false);
     setPhase("out");
@@ -206,7 +234,6 @@ export function Desk() {
     setDraft("");
     setAttachment(null);
     setError("");
-    setFreshIndex(null);
     setSidebarOpen(false);
   }
 
@@ -220,8 +247,198 @@ export function Desk() {
     setClaim(found.claim);
     setDraft("");
     setError("");
-    setFreshIndex(null);
     setSidebarOpen(false);
+  }
+
+  function payloadTurns(list: ChatTurn[]): ChatTurn[] {
+    return list.filter((turn) => !turn.failed && !turn.stopped && !turn.streaming);
+  }
+
+  function acceptClaim(claim: PublicClaim) {
+    setClaim(claim);
+    if (toastedClaim.current === claim.id) return;
+    toastedClaim.current = claim.id;
+    pushToast({ tone: "ok", title: "Notice filed", detail: claim.id });
+  }
+
+  function applyEvent(event: StreamEvent) {
+    if (event.type === "done" && event.claim) acceptClaim(event.claim as PublicClaim);
+    if (event.type === "error") {
+      setError(event.message);
+      pushToast({ tone: "err", title: "Message not sent", detail: event.message });
+    }
+    setTurns((current) => {
+      if (!current.length) return current;
+      const next = current.slice();
+      const last = next[next.length - 1];
+      if (!last || last.role !== "assistant") return current;
+      let turn = { ...last, tools: last.tools ? [...last.tools] : [] };
+      if (event.type === "tool") {
+        const card = {
+          id: event.id,
+          name: event.name,
+          label: event.label,
+          detail: event.detail,
+          status: event.status,
+          emphasis: event.emphasis,
+        };
+        const index = turn.tools!.findIndex((item) => item.id === event.id);
+        if (index >= 0) turn.tools![index] = card;
+        else turn.tools!.push(card);
+      } else if (event.type === "delta") {
+        turn = { ...turn, content: turn.content + event.text };
+      } else if (event.type === "reset") {
+        turn = { ...turn, content: "" };
+      } else if (event.type === "reply_start") {
+        turn = { ...turn, stepsSettled: true };
+      } else if (event.type === "replace") {
+        turn = { ...turn, content: event.text, note: event.note, stepsSettled: true };
+      } else if (event.type === "done") {
+        turn = {
+          ...turn,
+          content: event.reply,
+          streaming: false,
+          stepsSettled: true,
+          failed: false,
+          tools: event.steps.map((step: PublicStep) => ({
+            id: step.id,
+            name: step.name,
+            label: step.label,
+            detail: step.detail,
+            status: step.status,
+            emphasis: step.emphasis,
+          })),
+          claim: event.claim ? (event.claim as PublicClaim) : turn.claim,
+        };
+      } else if (event.type === "error") {
+        turn = { ...turn, streaming: false, failed: true, stepsSettled: true };
+      }
+      next[next.length - 1] = turn;
+      return next;
+    });
+  }
+
+  async function readStream(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let sawDone = false;
+    let sawError = false;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    while (true) {
+      if (signal.aborted) break;
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let split = buffer.indexOf("\n\n");
+      while (split !== -1) {
+        const raw = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        const data = raw
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (data && data !== "[DONE]") {
+          const event = JSON.parse(data) as StreamEvent;
+          if (event.type === "done") sawDone = true;
+          if (event.type === "error") sawError = true;
+          applyEvent(event);
+          if (event.type === "tool" && !reduced) {
+            await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
+          }
+        }
+        split = buffer.indexOf("\n\n");
+      }
+    }
+    return { sawDone, sawError };
+  }
+
+  function settleStopped() {
+    setTurns((current) => {
+      const next = current.slice();
+      const last = next[next.length - 1];
+      if (!last || last.role !== "assistant" || !last.streaming) return current;
+      if (!last.content && !last.tools?.length) {
+        next.pop();
+        return next;
+      }
+      next[next.length - 1] = {
+        ...last,
+        streaming: false,
+        stopped: true,
+        stepsSettled: true,
+        tools: last.tools?.map((tool) => (tool.status === "running" ? { ...tool, status: "done" as const } : tool)),
+      };
+      return next;
+    });
+  }
+
+  async function runTurn(history: ChatTurn[], attachment: Attachment | null) {
+    retryRef.current = { history, attachment };
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const gen = ++requestGen.current;
+    stickRef.current = true;
+    setShowJump(false);
+    setError("");
+    setPending(true);
+    setTurns([...history, { role: "assistant", content: "", streaming: true, tools: [] }]);
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify({
+          session_id: sessionId,
+          messages: history.map(({ role, content: message }) => ({ role, content: message })),
+          attachments: attachment ? [attachment] : undefined,
+        }),
+      });
+      if (gen !== requestGen.current) return;
+      if (!response.ok) {
+        const body = await readJson(response);
+        const message = typeof body.error === "string" ? body.error : "The desk could not take that message.";
+        throw new Error(message);
+      }
+      const type = response.headers.get("content-type") || "";
+      if (type.includes("text/event-stream") && response.body) {
+        const result = await readStream(response.body, controller.signal);
+        if (gen !== requestGen.current || controller.signal.aborted) return;
+        if (!result.sawDone && !result.sawError) {
+          throw new Error("The reply ended early.");
+        }
+      } else {
+        const body = (await response.json()) as { reply?: string; claim?: PublicClaim | null; steps?: PublicStep[]; error?: string };
+        if (!body.reply) throw new Error(body.error || "The desk could not take that message.");
+        applyEvent({ type: "reply_start" });
+        applyEvent({
+          type: "done",
+          reply: body.reply,
+          claim: (body.claim ?? null) as StreamEvent extends { type: "done"; claim: infer ClaimShape } ? ClaimShape : never,
+          steps: body.steps ?? [],
+        });
+      }
+    } catch (error) {
+      if (gen !== requestGen.current) return;
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
+        settleStopped();
+        return;
+      }
+      const message = error instanceof Error ? error.message : "The desk could not be reached.";
+      setError(message);
+      pushToast({ tone: "err", title: "Message not sent", detail: message });
+      setTurns((current) => {
+        const next = current.slice();
+        const last = next[next.length - 1];
+        if (!last || last.role !== "assistant") return current;
+        next[next.length - 1] = { ...last, streaming: false, failed: true, stepsSettled: true };
+        return next;
+      });
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      if (gen === requestGen.current) setPending(false);
+    }
   }
 
   async function send(text: string) {
@@ -233,64 +450,36 @@ export function Desk() {
       pushToast({ tone: "err", title: "Notice is full", detail: message });
       return;
     }
-    setError("");
-    const history: ChatTurn[] = [
-      ...turns,
-      { role: "user", content, attachmentName: attachment?.name },
-    ];
-    setTurns(history);
+    const history = [...payloadTurns(turns), { role: "user" as const, content, attachmentName: attachment?.name }];
+    const sent = attachment;
     setDraft("");
-    setPending(true);
-    const gen = ++requestGen.current;
-    const sentAttachment = attachment;
-    try {
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: sessionId,
-          messages: history.map(({ role, content: message }) => ({ role, content: message })),
-          attachments: sentAttachment ? [sentAttachment] : undefined,
-        }),
-      });
-      const body = await readJson(response);
-      if (gen !== requestGen.current) return;
-      const reply = typeof body.reply === "string" ? body.reply : "";
-      if (!response.ok || !reply) {
-        const message = typeof body.error === "string" ? body.error : "The desk could not take that message.";
-        setError(message);
-        pushToast({ tone: "err", title: "Message not sent", detail: message });
-        return;
+    setAttachment(null);
+    setFileKey((key) => key + 1);
+    await runTurn(history, sent);
+  }
+
+  function addVoiceTurn(role: "user" | "assistant", text: string, key: string) {
+    stickRef.current = true;
+    setTurns((current) => {
+      const index = current.findIndex((turn) => turn.voiceKey === key);
+      if (index >= 0) {
+        const next = current.slice();
+        next[index] = { ...next[index], content: text };
+        return next;
       }
-      const nextClaim = body.claim && typeof body.claim === "object" ? (body.claim as PublicClaim) : null;
-      const assistant: ChatTurn = {
-        role: "assistant",
-        content: reply,
-        tools: nextClaim ? toolsFromClaim(nextClaim, profile.namedInsured) : undefined,
-        claim: nextClaim ?? undefined,
-      };
-      setTurns([...history, assistant]);
-      setFreshIndex(history.length);
-      if (nextClaim) {
-        setClaim(nextClaim);
-        pushToast({ tone: "ok", title: "Notice filed", detail: nextClaim.id });
-      }
-      setAttachment(null);
-      setFileKey((key) => key + 1);
-    } catch {
-      if (gen !== requestGen.current) return;
-      const message = "The desk could not be reached.";
-      setError(message);
-      pushToast({ tone: "err", title: "Message not sent", detail: message });
-    } finally {
-      if (gen === requestGen.current) setPending(false);
-    }
+      return [...current, { role, content: text, voiceKey: key }];
+    });
+  }
+
+  function retry() {
+    const last = retryRef.current;
+    if (!last || pending) return;
+    void runTurn(last.history, last.attachment);
   }
 
   const shell = (
     <>
       <Toasts toasts={toasts} onDismiss={dismissToast} />
-      <VoiceDialog open={voiceOpen} onClose={() => setVoiceOpen(false)} />
     </>
   );
 
@@ -356,37 +545,61 @@ export function Desk() {
             </div>
             <p className="hidden items-center gap-2 text-[12px] text-muted sm:flex">
               <span className={`size-1.5 rounded-full ${pending ? "bg-accent" : "bg-emerald-300"}`} />
-              {pending ? "Reading" : "Ready"}
+              {pending ? (turns.some((turn) => turn.streaming && turn.content) ? "Replying" : "Thinking") : "Ready"}
             </p>
           </div>
           <div className="px-4 pb-3 xl:hidden">
             <IntakeStepper steps={steps} direction="row" />
           </div>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <Transcript
-            profile={profile}
-            turns={turns}
-            pending={pending}
-            freshIndex={freshIndex}
-            onStarter={(text) => void send(text)}
-          />
+        <div className="relative min-h-0 flex-1">
+          <div ref={scrollerRef} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain">
+            <Transcript
+              profile={profile}
+              turns={turns}
+              pending={pending}
+              onStarter={(text) => void send(text)}
+              onCopy={(ok) => pushToast(ok ? { tone: "ok", title: "Copied" } : { tone: "err", title: "Could not copy" })}
+              onRetry={retry}
+            />
+          </div>
+          {showJump ? (
+            <button
+              type="button"
+              className="absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/15 bg-elevated px-3 py-1.5 text-[13px] text-ink shadow-lg hover:bg-white/10"
+              onClick={() => {
+                stickRef.current = true;
+                setShowJump(false);
+                const el = scrollerRef.current;
+                if (el) el.scrollTop = el.scrollHeight;
+              }}
+            >
+              <ArrowDown className="size-3.5" />
+              Latest
+            </button>
+          ) : null}
         </div>
-        <Composer
-          draft={draft}
-          pending={pending}
-          error={error}
-          attachment={attachment}
-          fileKey={fileKey}
-          onDraft={setDraft}
-          onSubmit={(text) => void send(text)}
-          onAttach={setAttachment}
-          onClearAttachment={() => {
-            setAttachment(null);
-            setFileKey((key) => key + 1);
-          }}
-          onVoice={() => setVoiceOpen(true)}
-        />
+        <VoiceControls agentId={voiceAgentId} onTranscript={addVoiceTurn}>
+          {(voice) => (
+            <Composer
+              draft={draft}
+              pending={pending}
+              error={error}
+              attachment={attachment}
+              fileKey={fileKey}
+              onDraft={setDraft}
+              onSubmit={(text) => void send(text)}
+              onAttach={setAttachment}
+              onClearAttachment={() => {
+                setAttachment(null);
+                setFileKey((key) => key + 1);
+              }}
+              onStop={stop}
+              onRetry={retry}
+              voice={voice}
+            />
+          )}
+        </VoiceControls>
       </section>
       <aside className="hidden w-[332px] shrink-0 flex-col border-l border-white/10 bg-sidebar xl:flex">
         <div className="border-b border-white/10 px-5 py-4">
