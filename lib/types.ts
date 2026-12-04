@@ -86,6 +86,41 @@ export type RouteDecision = {
   reasons: string[];
 };
 
+export type ClaimStatus = "submitted" | "in_review" | "info_requested" | "approved" | "denied";
+
+export type AuditAction = "approve" | "deny" | "request_info" | "escalate";
+
+export type AuditEvent = {
+  id: string;
+  at: string;
+  actorId: string;
+  actorName: string;
+  action: AuditAction;
+  reason: string;
+  documents: string[];
+};
+
+export type CustomerUpdate = {
+  id: string;
+  at: string;
+  text: string;
+};
+
+export type HumanDecision = {
+  outcome: "approved" | "denied";
+  adjusterId: string;
+  adjusterName: string;
+  at: string;
+  reason: string;
+};
+
+export type ClaimTraceStep = {
+  step: number;
+  tool: string;
+  label: string;
+  detail: string;
+};
+
 export type Claim = {
   id: string;
   sessionId: string;
@@ -108,7 +143,36 @@ export type Claim = {
   rationale: string;
   attachments: Attachment[];
   createdAt: string;
+  status: ClaimStatus;
+  audit: AuditEvent[];
+  updates: CustomerUpdate[];
+  transcript: Array<{ role: "user" | "assistant"; content: string }>;
+  trace: ClaimTraceStep[];
+  decision: HumanDecision | null;
   seed?: boolean;
+};
+
+/** Fields the policyholder chat and claim rail are allowed to see. */
+export type CustomerClaim = {
+  id: string;
+  policyNumber: string;
+  insuredName: string;
+  lossDate: string;
+  address: string;
+  peril: string;
+  coverageResult: string;
+  route: string;
+  deductibleEstimate: number | null;
+  deductibleNote: string;
+  flags: string[];
+  documentsRequested: string[];
+  citedClauses: CitedClause[];
+  injuries: boolean;
+  status: ClaimStatus;
+  humanDecision: boolean;
+  decisionReason: string | null;
+  narrative: string;
+  damageDescription: string;
 };
 
 export type ChatMessage = {

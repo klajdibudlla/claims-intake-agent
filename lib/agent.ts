@@ -1,4 +1,4 @@
-import { deleteClaims, saveClaim } from "./claims-store";
+import { deleteClaims, rememberIntake, saveClaim } from "./claims-store";
 import { checkCoverage } from "./coverage";
 import { explainClaim } from "./explain";
 import { guardReply, mentionsToken, matchesWithoutNegation, replyPromisesPayment } from "./guard";
@@ -11,7 +11,7 @@ import { decideRoute } from "./routing";
 import type { StreamEvent } from "./stream-events";
 import { doneLabel, outcomeForStep, presentSteps, runningDetail, runningLabel, stepsForCard, type PublicStep } from "./tool-status";
 import { runSessionTool, toolDefinitions, type ToolContext } from "./tools";
-import type { Claim, Policy, TurnInput, TurnResult } from "./types";
+import type { ChatMessage, Claim, Policy, TurnInput, TurnResult } from "./types";
 
 const HARD_RULES = `Hard rules:
 - Never promise payment. Never say the claim is approved or denied. A notice of loss is not a payment decision.
@@ -263,7 +263,7 @@ async function runModelLoop(input: TurnInput, policy: Policy, ctx: ToolContext, 
       } catch {
         args = {};
       }
-      const output = runSessionTool(name, args, ctx);
+      const output = await runSessionTool(name, args, ctx);
       messages.push({
         role: "tool",
         tool_call_id: call.id,
@@ -300,17 +300,24 @@ type Composed = {
   replySource: "model" | "rules";
 };
 
-function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: ToolContext, modelReply: string): Composed {
+async function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: ToolContext, modelReply: string): Promise<Composed> {
   const analysis = analyzeTranscript(input);
   let claim: Claim | null = null;
   let reply: string;
   let replySource: "model" | "rules" = "rules";
+  let filedId: string | null = null;
+  let filedTranscript: ChatMessage[] | null = null;
 
   if (analysis.kind === "ready" && policy) {
     const coverage = checkCoverage(analysis.facts, policy);
     const route = decideRoute(analysis.facts, coverage);
-    const saved = saveClaim(input.sessionId, analysis.facts, coverage, route, input.attachments ?? []);
+    const transcript = input.messages.filter((message) => message.role === "user" || message.role === "assistant");
+    const saved = await saveClaim(input.sessionId, analysis.facts, coverage, route, input.attachments ?? [], {
+      transcript,
+    });
     claim = saved;
+    filedId = saved.id;
+    filedTranscript = [...transcript, { role: "assistant", content: "" }];
     ctx.steps.push({
       step: ctx.steps.length + 1,
       tool: "rules_engine",
@@ -324,7 +331,7 @@ function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: ToolCont
     } else {
       reply = templated;
     }
-    deleteClaims(ctx.createdClaimIds.filter((id) => id !== saved.id));
+    await deleteClaims(ctx.createdClaimIds.filter((id) => id !== saved.id));
   } else if (analysis.kind !== "ready") {
     if (modelReply.trim()) {
       reply = modelReply;
@@ -332,16 +339,22 @@ function composeTurn(input: TurnInput, policy: Policy | undefined, ctx: ToolCont
     } else {
       reply = analysis.reply;
     }
-    deleteClaims(ctx.createdClaimIds);
+    await deleteClaims(ctx.createdClaimIds);
     claim = null;
   } else {
     reply = "This session is not signed in to a policy I can read.";
-    deleteClaims(ctx.createdClaimIds);
+    await deleteClaims(ctx.createdClaimIds);
     claim = null;
   }
 
   if (policy) reply = scrubForeign(reply, policy);
   reply = guardReply(reply);
+  if (filedId && filedTranscript) {
+    const last = filedTranscript[filedTranscript.length - 1];
+    if (last) last.content = reply;
+    const filed = await rememberIntake(filedId, { steps: ctx.steps, transcript: filedTranscript });
+    if (filed) claim = filed;
+  }
   return { reply, claim, replySource };
 }
 
@@ -406,7 +419,7 @@ export async function runClaimsTurn(input: TurnInput): Promise<TurnResult & { st
     }
   }
 
-  const composed = composeTurn(input, policy, ctx, modelReply);
+  const composed = await composeTurn(input, policy, ctx, modelReply);
   await traceTurn({
     model,
     messages: input.messages,
@@ -587,7 +600,7 @@ async function produceClaimsStream(input: TurnInput, signal: AbortSignal | undef
       queue.push(toolUpdate("rules-engine", "rules_engine", "running", runningDetail("rules_engine")));
       await pause(120, signal);
     }
-    composed = composeTurn(input, policy, ctx, modelReply);
+    composed = await composeTurn(input, policy, ctx, modelReply);
     if (filing) {
       const rules = [...ctx.steps].reverse().find((step) => step.tool === "rules_engine");
       if (rules) {

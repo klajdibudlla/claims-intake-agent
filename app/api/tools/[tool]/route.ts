@@ -46,7 +46,7 @@ export async function POST(request: Request, context: { params: Promise<{ tool: 
   const voice = readVoiceSessionToken(voiceToken(request, args));
   const live = hinted ? liveVoiceSession(hinted) : null;
   const sessionId = (voice?.sessionId || hinted || `voice-${tool}`).slice(0, 80);
-  const result = runHolderTool(tool, args, sessionId);
+  const result = await runHolderTool(tool, args, sessionId);
   const samePolicy = !voice || !result.policyNumber || result.policyNumber === voice.policyNumber;
   if (voice && samePolicy) {
     registerVoiceSession(voice.sessionId, voice.policyNumber);
