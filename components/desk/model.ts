@@ -27,6 +27,9 @@ export type PublicClaim = {
   documentsRequested: string[];
   citedClauses: Array<{ id: string; title?: string; text: string }>;
   injuries?: boolean;
+  status?: string;
+  humanDecision?: boolean;
+  decisionReason?: string | null;
 };
 
 export type ToolStatus = "running" | "done" | "refused" | "needs_info" | "error";
@@ -52,6 +55,8 @@ export type ChatTurn = {
   failed?: boolean;
   stepsSettled?: boolean;
   voiceKey?: string;
+  kind?: "adjuster";
+  updateId?: string;
 };
 
 export type StoredSession = {
@@ -173,6 +178,19 @@ export function verdictLine(result: string): string {
 }
 
 export function nextStepCopy(claim: PublicClaim): string {
+  if (claim.status === "approved") {
+    return "A human adjuster approved this file. That is their decision. It is not a promise of when any payment will arrive.";
+  }
+  if (claim.status === "denied") {
+    const reason = claim.decisionReason ? ` Reason: ${claim.decisionReason}` : "";
+    return `A human adjuster denied this file.${reason} The intake agent did not make that decision.`;
+  }
+  if (claim.status === "info_requested") {
+    return "An adjuster asked for more information. Send the documents they listed when you have them.";
+  }
+  if (claim.status === "in_review") {
+    return "A human adjuster is reviewing this file.";
+  }
   const route = asRoute(claim.route);
   let sentence =
     "A person will read the next step on this notice. If anyone needs emergency help, call local emergency services.";

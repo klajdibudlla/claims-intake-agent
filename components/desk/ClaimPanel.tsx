@@ -1,5 +1,6 @@
 import { Badge, toneFor } from "../ui/badge";
 import { asPeril, asRoute, dollars, humanizeToken, nextStepCopy, verdictLine, type IntakeStep, type PublicClaim } from "./model";
+import { statusLabel } from "../../lib/claim-meta";
 import { perilLabel, routeLabel } from "../../lib/format";
 import { cn } from "../ui/cn";
 
@@ -77,11 +78,15 @@ export function ClaimCard({ claim }: { claim: PublicClaim | null }) {
           <p className="mt-1 text-sm text-muted">{verdictLine(claim.coverageResult)}</p>
         </div>
         <div className="flex flex-wrap gap-1.5">
+          {claim.status ? <Badge tone={toneFor(claim.status)}>{statusLabel(claim.status)}</Badge> : null}
           <Badge tone={toneFor(claim.coverageResult)}>{humanizeToken(claim.coverageResult)}</Badge>
           <Badge tone={toneFor(claim.route)}>{route ? routeLabel(route) : humanizeToken(claim.route)}</Badge>
+          {claim.humanDecision ? <Badge tone="human">Decision by human adjuster</Badge> : null}
         </div>
       </div>
-      <p className="mt-3 text-[12px] leading-5 text-muted">This notice is not a payment decision.</p>
+      <p className="mt-3 text-[12px] leading-5 text-muted">
+        {claim.humanDecision ? "A person made this decision. It is not a payment schedule." : "This notice is not a payment decision."}
+      </p>
       <div className="mt-4">
         <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">Deductible</p>
         <p className="mt-1 text-2xl font-medium tracking-tight text-ink">{dollars(claim.deductibleEstimate)}</p>

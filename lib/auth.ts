@@ -21,6 +21,15 @@ type HolderPayload = {
   exp: number;
 };
 
+type AdjusterPayload = {
+  kind: "adjuster";
+  adjusterId: string;
+  name: string;
+  exp: number;
+};
+
+type SignedPayload = SessionPayload | HolderPayload | AdjusterPayload;
+
 const COOKIE = "fnol_session";
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 
@@ -31,7 +40,7 @@ function secret(): string {
   return g.__fnolSessionSecret;
 }
 
-function sign(payload: SessionPayload | HolderPayload): string {
+function sign(payload: SignedPayload): string {
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = createHmac("sha256", secret()).update(body).digest("base64url");
   return `${body}.${sig}`;
@@ -97,4 +106,42 @@ export function sessionCookieOptions() {
     path: "/",
     maxAge: TWELVE_HOURS_MS / 1000,
   };
+}
+
+/**
+ * Demo-only adjuster sign-in for the hackathon desk.
+ * The fallback passcode is not a secret. Set ADJUSTER_PASSCODE to replace it.
+ * This cookie is separate from the policyholder session.
+ */
+export const DEMO_ADJUSTER = { id: "adj-demo", name: "Avery Quinn" } as const;
+
+/** Documented demo default. Used only when ADJUSTER_PASSCODE is empty. */
+export const DEMO_ADJUSTER_PASSCODE = "covey-demo";
+
+const ADJUSTER_COOKIE = "fnol_adjuster";
+
+export function adjusterPasscode(): string {
+  const fromEnv = process.env.ADJUSTER_PASSCODE?.trim();
+  return fromEnv || DEMO_ADJUSTER_PASSCODE;
+}
+
+export function adjusterCookieName(): string {
+  return ADJUSTER_COOKIE;
+}
+
+export function issueAdjusterToken(): string {
+  const payload: AdjusterPayload = {
+    kind: "adjuster",
+    adjusterId: DEMO_ADJUSTER.id,
+    name: DEMO_ADJUSTER.name,
+    exp: Date.now() + TWELVE_HOURS_MS,
+  };
+  return sign(payload);
+}
+
+export function readAdjusterToken(token: string | undefined | null): { id: string; name: string } | null {
+  if (!token) return null;
+  const payload = unsign<AdjusterPayload>(token, "adjuster");
+  if (!payload || payload.adjusterId !== DEMO_ADJUSTER.id || payload.name !== DEMO_ADJUSTER.name) return null;
+  return { id: payload.adjusterId, name: payload.name };
 }

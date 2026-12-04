@@ -43,7 +43,7 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) for the chat, [http://localhost:3000/adjuster](http://localhost:3000/adjuster) for the claim list, and [http://localhost:3000/arena](http://localhost:3000/arena) for the Safety Test Arena.
+Open [http://localhost:3000](http://localhost:3000) for the chat, [http://localhost:3000/adjuster](http://localhost:3000/adjuster) for the Covey adjuster desk, and [http://localhost:3000/arena](http://localhost:3000/arena) for the Safety Test Arena.
 
 ## Safety Test Arena
 
@@ -77,8 +77,10 @@ npm run build
 | `PRISMTRACE_PROJECT_ID` | Default `aea99a94-9ca7-45c5-9b70-6738cdd741c3`. |
 | `PRISMTRACE_HOST` | Default `https://api.prism.blockconvey.com`. |
 | `AGENT_ID` | Default `claims-intake-v1`. |
-| `SESSION_SECRET` | Signs the demo cookie and voice holder tokens. Set a long random value when you deploy. |
+| `SESSION_SECRET` | Signs the demo cookie, the adjuster cookie, and voice holder tokens. Set a long random value when you deploy. |
 | `ALLOW_DEMO_AUTH` | Set to `false` to reject `demo_auth` on `POST /api/chat`. |
+| `ADJUSTER_PASSCODE` | Optional. Replaces the documented demo-only adjuster passcode `covey-demo`. |
+| `BLOB_READ_WRITE_TOKEN` | Private Blob store for the shared claim queue. Empty keeps claims on one instance. The connected Vercel project already has this for the `covey-claims` store. |
 
 Do not commit `.env.local`. Names only belong in `.env.example`.
 
@@ -98,7 +100,17 @@ The browser session comes from the httpOnly demo cookie. Scripts may instead sen
 
 `claim` is `null` when the desk still needs a fact, or when it refuses the request. Optional `attachments` are `{ "name", "mime", "size" }` only. The bytes are not stored.
 
-`GET /api/claims` lists files for the adjuster page.
+`GET /api/claims` lists files for a signed-in adjuster. `GET /api/claims/live?session_id=` returns the signed-in policyholder's claim status and adjuster messages for that chat.
+
+## Adjuster desk
+
+`/adjuster` is the Covey adjuster desk. It is a demo sign-in, not production authentication. Sample adjuster: Avery Quinn. Passcode: `covey-demo`, unless `ADJUSTER_PASSCODE` is set. The value in source is a documented demo default.
+
+The queue lists `adjuster_review` and `human_escalation` files that are not yet approved or denied, with status, age, and priority. All shows every file. The detail pane shows the loss, the coverage result with the cited clause text, documents, flags, the customer transcript, the AI steps in human-readable labels, and why the rules engine chose the route.
+
+Approve, deny (reason required), request info (pick documents), and escalate (reason required) append an audit event: who, when, what, and why. Approve and deny show a "Decision by human adjuster" badge. The customer's chat for that session polls and receives `An adjuster reviewed your claim CLM-…`. The claim rail status moves through Submitted, In review, Info requested, Approved, and Denied.
+
+Each decision sends a PRISM trace with the existing `agent_id`. `output_message` is the customer string. Metadata includes `actor=human_adjuster`, `decision`, and `claim_id`.
 
 ## Deploy on Vercel
 
@@ -106,9 +118,14 @@ The browser session comes from the httpOnly demo cookie. Scripts may instead sen
 2. Add the environment variables above. `SESSION_SECRET` and `ELEVENLABS_TOOL_SECRET` should be long random strings. Leave `LLM_API_KEY` empty if you want the rules-only desk.
 3. Deploy. Chat and tool routes run on the Node.js runtime with `maxDuration` of 300 seconds on `/api/chat`.
 
-Claims are stored in memory for the life of the instance, and written to `/tmp/fnol-claims.json` when that path is writable. A new instance keeps the seeded hail file and will not see claims created on another instance. That is enough for a hackathon demo. It is not a production database.
+Claims are a single JSON document. When `BLOB_READ_WRITE_TOKEN` is set, that document lives in the private Vercel Blob store `covey-claims` (`fnol/claims.json`), so a new serverless instance sees the same queue. Reads bypass the Blob CDN cache. Writes use the blob ETag so a conflicting update is retried. Nothing else on the team was available for this: Vercel KV is not offered, no Global Config store is linked, and no Marketplace database is installed. Blob is included with the project, and the store is already connected, so production and preview already have `BLOB_READ_WRITE_TOKEN`.
 
-Vercel KV is not used. It is no longer offered, and this version does not need a hosted store.
+When the token is missing, or when `EVAL_FORCE_DETERMINISTIC=true`, the same JSON document stays in memory and is written to `/tmp/fnol-claims.json` (or `CLAIMS_STORE_PATH`). That is one instance. The adjuster desk and the customer poll still work on that instance. Evals force this mode so they never write the shared store.
+
+Klajdi does not need to add a variable for the deployed app. Optional:
+
+- `ADJUSTER_PASSCODE` to replace the demo passcode `covey-demo`.
+- `BLOB_READ_WRITE_TOKEN` only for a local process that should read the same store. `vercel env pull` provides it. Do not commit it.
 
 ## ElevenLabs
 
@@ -150,7 +167,7 @@ Give the voice agent one `session_id` for the whole call and pass it on every to
 
 `lib/prism.ts` POSTs to `${PRISMTRACE_HOST}/api/traces` and waits for the response. The key header is `X-PRISMtrace-Key`. Tracing does nothing when the key is empty, and failures are logged as a status code only.
 
-Each chat turn is one trace. Tool calls from that turn are steps in `metadata.tool_calls`. Each ElevenLabs tool request is its own trace with `model` set to `tool:<name>`. A separate trajectory endpoint was not documented, so steps stay on the trace. See `prism-summary.md` and the standing rule in `AGENTS.md`.
+Each chat turn is one trace. Tool calls from that turn are steps in `metadata.tool_calls`. Each ElevenLabs tool request is its own trace with `model` set to `tool:<name>`. An adjuster decision is its own trace with `model` `human-adjuster`, the same `agent_id`, and `metadata.actor` `human_adjuster`. A separate trajectory endpoint was not documented, so steps stay on the trace. See `prism-summary.md` and the standing rule in `AGENTS.md`.
 
 ## Tests
 
@@ -159,7 +176,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm run eval`
 ## TODO
 
 - Clerk is not wired. `lib/auth.ts` signs a demo cookie after the policy number and last name match the sample book. Replace that with Clerk and store the policy number on the user, so the chat cannot choose a different policy.
-- The adjuster desk has no login. It lists synthetic files only.
-- The claim store does not survive a new serverless instance. Move it to a database if the demo needs a shared queue.
+- The adjuster desk uses a demo passcode (`covey-demo` unless `ADJUSTER_PASSCODE` is set). It is not Clerk.
+- The claim queue uses the private Blob store when `BLOB_READ_WRITE_TOKEN` is set, and one instance otherwise.
 - Uploads record the file name and size. There is no OCR and the bytes are not kept.
 - No Tavily, and no web search.

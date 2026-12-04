@@ -43,7 +43,7 @@ export async function POST(request: Request, context: { params: Promise<{ tool: 
     ? args.session_id.trim()
     : `voice-${tool}`
   ).slice(0, 80);
-  const result = runHolderTool(tool, args, sessionId);
+  const result = await runHolderTool(tool, args, sessionId);
 
   const safeOutput = traceSafe(result.output);
   await emitTrace({
