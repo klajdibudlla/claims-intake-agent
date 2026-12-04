@@ -96,7 +96,13 @@ export function Sidebar({
               </span>
             </p>
           </div>
-          <div className="mt-2 grid grid-cols-2 gap-1">
+          <Link
+            href="/arena"
+            className="mt-2 block rounded-lg px-2 py-1.5 text-center text-[13px] text-muted hover:bg-white/5 hover:text-ink"
+          >
+            Safety tests
+          </Link>
+          <div className="mt-1 grid grid-cols-2 gap-1">
             <Link
               href="/adjuster"
               className="rounded-lg px-2 py-1.5 text-center text-[13px] text-muted hover:bg-white/5 hover:text-ink"

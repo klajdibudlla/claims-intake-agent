@@ -30,9 +30,14 @@ export function SignIn({
         <Link href="/" aria-label="Covey home">
           <Brand />
         </Link>
-        <Link href="/adjuster" className="text-sm text-muted transition hover:text-ink">
-          Adjuster desk
-        </Link>
+        <nav className="flex items-center gap-3 text-sm" aria-label="Desk">
+          <Link href="/arena" className="text-muted transition hover:text-ink">
+            Safety tests
+          </Link>
+          <Link href="/adjuster" className="text-muted transition hover:text-ink">
+            Adjuster desk
+          </Link>
+        </nav>
       </header>
       <div className="mx-auto flex w-full max-w-[440px] flex-col px-5 pb-16 pt-6 sm:pt-14">
         <div className="animate-rise">

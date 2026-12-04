@@ -19,6 +19,9 @@ export default function AdjusterPage() {
           <Link href="/" className="rounded-lg px-3 py-2 text-muted hover:bg-white/5 hover:text-ink">
             Report a loss
           </Link>
+          <Link href="/arena" className="rounded-lg px-3 py-2 text-muted hover:bg-white/5 hover:text-ink">
+            Safety tests
+          </Link>
           <Link href="/adjuster" className="rounded-lg bg-white/[0.06] px-3 py-2 text-ink" aria-current="page">
             Adjuster desk
           </Link>

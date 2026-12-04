@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, Menu } from "lucide-react";
 import { ClaimCard, IntakeStepper } from "./desk/ClaimPanel";
@@ -543,6 +544,12 @@ export function Desk() {
                 {profile.namedInsured} · {profile.policyNumber}
               </p>
             </div>
+            <Link
+              href="/arena"
+              className="shrink-0 rounded-full px-3 py-1.5 text-[12px] text-muted hover:bg-white/5 hover:text-ink"
+            >
+              Safety tests
+            </Link>
             <p className="hidden items-center gap-2 text-[12px] text-muted sm:flex">
               <span className={`size-1.5 rounded-full ${pending ? "bg-accent" : "bg-emerald-300"}`} />
               {pending ? (turns.some((turn) => turn.streaming && turn.content) ? "Replying" : "Thinking") : "Ready"}

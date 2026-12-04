@@ -6,7 +6,7 @@ Covey Claims Desk is a homeowners first-notice-of-loss agent. Coverage and routi
 
 This project sends traces to PRISM. Env vars: `PRISMTRACE_API_KEY`, `PRISMTRACE_PROJECT_ID`, `PRISMTRACE_HOST`.
 
-Tracing is currently wired at: `lib/prism.ts` (`emitTrace`), `lib/agent.ts` (each `/api/chat` turn, including tool steps), `app/api/tools/[tool]/route.ts` (each ElevenLabs server-tool call).
+Tracing is currently wired at: `lib/prism.ts` (`emitTrace`), `lib/agent.ts` (each `/api/chat` turn, including tool steps), `app/api/tools/[tool]/route.ts` (each ElevenLabs server-tool call), and `app/api/arena/route.ts` (safety-test turns, plus the optional model judge). Arena turns add `metadata.mode` `safety-test` and `metadata.scenario_id`. `output_message` stays a string.
 
 **Standing rule.** Whenever you add or change an agent, chain, graph, tool, retriever, or any entry point that calls a model, wire it to PRISM before you finish. Unwired code is invisible in the dashboard. If you are unsure whether something is covered, assume it is not and wire it.
 
